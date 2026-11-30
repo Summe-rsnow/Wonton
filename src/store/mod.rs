@@ -16,7 +16,7 @@ use nsh_core::time::unix_ms;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::google::{self, AccountTier, ModelQuota};
-use crate::launch::ProxyConfig;
+use crate::launch::{LaunchArgsConfig, ProxyConfig};
 
 pub(crate) use bento::shell::{CloseBehavior, Notice, NoticeCenter, NoticeTone as Tone, ThemeMode};
 pub(crate) use bento::updater::{ReleaseInfo, UpdateStatus};
@@ -36,6 +36,8 @@ struct Saved {
     accounts: Vec<SavedAccount>,
     #[serde(default)]
     proxy: SavedProxy,
+    #[serde(default)]
+    launch_args: LaunchArgsConfig,
     #[serde(default)]
     theme: ThemeMode,
     #[serde(default)]
@@ -135,6 +137,7 @@ struct State {
     accounts: Vec<Account>,
     next_id: u32,
     proxy: ProxyConfig,
+    launch_args: LaunchArgsConfig,
     theme: ThemeMode,
     close_behavior: CloseBehavior,
     last_used_email: Option<String>,
@@ -154,6 +157,7 @@ impl Default for State {
             accounts: Vec::new(),
             next_id: 1,
             proxy: ProxyConfig::default(),
+            launch_args: LaunchArgsConfig::default(),
             theme: ThemeMode::System,
             close_behavior: CloseBehavior::Ask,
             last_used_email: None,
@@ -220,6 +224,7 @@ pub(crate) fn load_without_os_autostart() {
     };
     let loaded_theme = saved.theme;
     let loaded_close_behavior = saved.close_behavior;
+    let loaded_launch_args = saved.launch_args;
     let loaded_last_used_email = saved.last_used_email.and_then(|email| {
         let trimmed = email.trim();
         (!trimmed.is_empty()).then(|| trimmed.to_owned())
@@ -252,6 +257,7 @@ pub(crate) fn load_without_os_autostart() {
             host: saved.proxy.host,
             port: saved.proxy.port,
         };
+        state.launch_args = loaded_launch_args;
         state.theme = loaded_theme;
         state.close_behavior = loaded_close_behavior;
         state.last_used_email = loaded_last_used_email;
@@ -279,6 +285,7 @@ fn save() {
             host: state.proxy.host.clone(),
             port: state.proxy.port,
         },
+        launch_args: state.launch_args.clone(),
         theme: state.theme,
         close_behavior: state.close_behavior,
         last_used_email: state.last_used_email.clone(),
@@ -431,6 +438,17 @@ pub(crate) fn set_close_behavior(behavior: CloseBehavior) {
 /// The proxy the app will hand to Antigravity (tracked where it is read).
 pub(crate) fn proxy() -> ProxyConfig {
     state().with(|state| state.proxy.clone())
+}
+
+/// The per-target launch arguments handed to Antigravity (tracked where it is read).
+pub(crate) fn launch_args() -> LaunchArgsConfig {
+    state().with(|state| state.launch_args.clone())
+}
+
+/// Persists validated per-target launch arguments.
+pub(crate) fn set_launch_args(config: LaunchArgsConfig) {
+    state().update(|state| state.launch_args = config);
+    save();
 }
 
 /// Toggles whether HTTP proxy routing is active, persisting immediately.
@@ -885,6 +903,7 @@ mod tests {
                 host: "127.0.0.1".to_owned(),
                 port: 7890,
             },
+            launch_args: LaunchArgsConfig::default(),
             theme: ThemeMode::Dark,
             close_behavior: CloseBehavior::Tray,
             last_used_email: Some("a@b.c".to_owned()),
@@ -917,6 +936,7 @@ mod tests {
         assert!(saved.accounts[0].models.is_empty());
         assert_eq!(saved.proxy.host, "127.0.0.1");
         assert!(saved.proxy.enabled);
+        assert_eq!(saved.launch_args, LaunchArgsConfig::default());
         assert_eq!(saved.theme, ThemeMode::System);
         assert_eq!(saved.close_behavior, CloseBehavior::Ask);
         assert_eq!(saved.last_used_email, None);
@@ -1251,6 +1271,7 @@ fn encode_seed_storage_entry(
             })
             .collect(),
         proxy: SavedProxy::default(),
+        launch_args: LaunchArgsConfig::default(),
         theme,
         close_behavior: CloseBehavior::Ask,
         last_used_email: last_used_email.map(str::to_owned),

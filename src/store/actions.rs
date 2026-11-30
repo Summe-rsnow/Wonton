@@ -17,8 +17,8 @@ use nsh_core::time::unix_ms;
 
 use super::{
     account_by_id, account_count, account_ids, busy, clear_notice, clear_selection,
-    clear_taskbar_progress, export_items, insert_account, mark_last_used_account, proxy,
-    proxy_testing, refresh_account, selected_account_ids, set_busy, set_import_progress,
+    clear_taskbar_progress, export_items, insert_account, launch_args, mark_last_used_account,
+    proxy, proxy_testing, refresh_account, selected_account_ids, set_busy, set_import_progress,
     set_notice, set_proxy_testing, set_switching_account_id, set_taskbar_progress, set_token,
     set_update_status, switching_account_id, update_checking, ImportProgress, Tone, UpdateStatus,
 };
@@ -376,11 +376,12 @@ pub(crate) fn test_proxy_action(config: launch::ProxyConfig) {
 }
 
 /// Starts the specified Antigravity client behind the saved proxy (or directly if disabled)
-/// without switching credentials.
+/// with its configured custom launch arguments, without switching credentials.
 pub(crate) fn launch_target_app(target: launch::LaunchTarget) {
     clear_notice();
     let proxy = proxy();
-    match launch::launch_target(target, &proxy) {
+    let args_cfg = launch_args();
+    match launch::launch_target(target, &proxy, &args_cfg) {
         Ok(pid) if proxy.enabled => set_notice(
             format!("已启动 {}（pid {pid}），代理 {}", target.label(), proxy.url()),
             Tone::Ok,
@@ -400,6 +401,11 @@ pub(crate) fn launch_account_target(id: u32, target: launch::LaunchTarget) {
     };
     let proxy_cfg = proxy();
     if let Err(error) = proxy_cfg.validate() {
+        set_notice(error, Tone::Bad);
+        return;
+    }
+    let args_cfg = launch_args();
+    if let Err(error) = args_cfg.validate_target(target) {
         set_notice(error, Tone::Bad);
         return;
     }
@@ -430,10 +436,13 @@ pub(crate) fn launch_account_target(id: u32, target: launch::LaunchTarget) {
             expires_at_ms,
         };
         let proxy_for_blocking = proxy_cfg.clone();
-        let result = blocking(move || launch::switch_and_launch(target, &proxy_for_blocking, &creds))
-            .await
-            .map_err(|e| e.to_string())
-            .and_then(|res| res);
+        let args_for_blocking = args_cfg.clone();
+        let result = blocking(move || {
+            launch::switch_and_launch(target, &proxy_for_blocking, &args_for_blocking, &creds)
+        })
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|res| res);
         set_switching_account_id(None);
         match result {
             Ok(launch::LaunchOutcome::Started { pid }) => {

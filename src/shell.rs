@@ -32,6 +32,7 @@ use crate::ui::{
 pub(crate) fn Screen() -> impl IntoElement {
     let add_dialog_open = signal(false);
     let about_dialog_open = signal(false);
+    let launch_args_dialog_open = signal(false);
     let pending_delete: Signal<Option<Vec<u32>>> = signal(None);
     let close_prompt_open = signal(false);
     let saved = store::proxy();
@@ -95,16 +96,27 @@ pub(crate) fn Screen() -> impl IntoElement {
         .bg(move || theme().background)
         .text_color(move || theme().foreground)
         .child(header(about_dialog_open))
-        .child(proxy_bar(host, port, add_dialog_open, pending_delete))
+        .child(proxy_bar(
+            host,
+            port,
+            add_dialog_open,
+            launch_args_dialog_open,
+            pending_delete,
+        ))
         .child(accounts(clock, pending_delete))
         .child(notices.overlay(move || {
             !add_dialog_open.get()
                 && !about_dialog_open.get()
+                && !launch_args_dialog_open.get()
                 && pending_delete.get().is_none()
                 && !close_prompt_open.get()
         }))
         .child(when(add_dialog_open, move || {
             crate::add_dialog::add_dialog().on_close(move || add_dialog_open.set(false))
+        }))
+        .child(when(launch_args_dialog_open, move || {
+            crate::launch_args_dialog::launch_args_dialog()
+                .on_close(move || launch_args_dialog_open.set(false))
         }))
         .child(when(about_dialog_open, move || {
             bento::updater::about_dialog(
@@ -169,6 +181,7 @@ fn proxy_bar(
     host: Signal<String>,
     port: Signal<String>,
     add_dialog_open: Signal<bool>,
+    launch_args_dialog_open: Signal<bool>,
     pending_delete: Signal<Option<Vec<u32>>>,
 ) -> impl IntoElement {
     let build_config = move || ProxyConfig {
@@ -347,6 +360,24 @@ fn proxy_bar(
                     },
                 ))
                 .child(toolbar_separator())
+                .child(icon_action_with_tip(
+                    IconKind::Secondary,
+                    icons::SLIDERS,
+                    "启动参数",
+                    move || {
+                        let active = store::launch_args().enabled_summary();
+                        if active.is_empty() {
+                            "配置启动参数（未启用）".to_owned()
+                        } else {
+                            format!("配置启动参数（已启用 {}）", active.join("、"))
+                        }
+                    },
+                    || false,
+                    move || {
+                        store::clear_notice();
+                        launch_args_dialog_open.set(true);
+                    },
+                ))
                 .child(icon_action_with_tip(
                     IconKind::ToolbarLaunch,
                     icons::ROCKET,

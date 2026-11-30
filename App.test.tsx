@@ -7,7 +7,7 @@ test("shows version and opens add-account and about dialogs", async () => {
   const app = await open(".");
   const initial = app.texts().join("\n");
   expect(initial).toContain("还没有账号");
-  expect(initial).toContain("v1.4.0");
+  expect(initial).toContain("v1.4.1");
 
   await app.press("role:button[添加账号…]");
   const addTexts = app.texts().join("\n");
@@ -26,4 +26,11 @@ test("shows version and opens add-account and about dialogs", async () => {
   expect(aboutTexts).toContain("Apache-2.0");
   await app.press("role:button[关闭]");
   expect(app.texts().join("\n")).not.toContain("版本更新");
+
+  await app.press("role:button[启动参数]");
+  const argsTexts = app.texts().join("\n");
+  expect(argsTexts).toContain("启动参数设置");
+  expect(argsTexts).toContain("已启用，启动 Antigravity 时将附加 1 个参数");
+  await app.press("role:button[取消]");
+  expect(app.texts().join("\n")).not.toContain("启动参数设置");
 });

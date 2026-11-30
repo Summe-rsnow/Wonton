@@ -34,6 +34,7 @@ fn shows_version_and_updated_toolbar_controls() {
         "全部刷新",
         "删除",
         "添加账号…",
+        "启动参数",
         "启动反重力",
         "启动 Antigravity IDE",
         "启动 Antigravity CLI",
@@ -220,4 +221,41 @@ fn autostart_toggle_updates_state_in_test_mode_without_os_mutation() {
 
     app.press("role:switch[开机自启]").unwrap();
     app.wait_for("已关闭开机自启").unwrap();
+}
+
+#[test]
+fn launch_args_dialog_shows_default_remote_debugging_and_supports_per_target_edits() {
+    let mut app = start();
+
+    app.press("role:button[启动参数]").unwrap();
+    app.wait_for("启动参数设置").unwrap();
+    app.wait_for("已启用，启动 Antigravity 时将附加 1 个参数").unwrap();
+
+    // IDE defaults to enabled with --remote-debugging-port=0.
+    app.press("role:tab[IDE]").unwrap();
+    app.wait_for("已启用，启动 Antigravity IDE 时将附加 1 个参数").unwrap();
+
+    // CLI defaults to disabled/empty, and can be configured independently.
+    app.press("role:tab[CLI (agy)]").unwrap();
+    app.wait_for("已关闭，启动 Antigravity CLI 时不附加自定义参数").unwrap();
+
+    app.press("role:button[+ --remote-debugging-port=0]").unwrap();
+    app.wait_for("已启用，启动 Antigravity CLI 时将附加 1 个参数").unwrap();
+
+    app.press("role:button[保存设置]").unwrap();
+    app.wait_for_gone("启动参数设置", GONE).unwrap();
+    app.wait_for("启动参数已保存").unwrap();
+
+    // Reopen to confirm the CLI edit persisted, then restore defaults and save.
+    app.press("role:button[启动参数]").unwrap();
+    app.wait_for("启动参数设置").unwrap();
+    app.press("role:tab[CLI (agy)]").unwrap();
+    app.wait_for("已启用，启动 Antigravity CLI 时将附加 1 个参数").unwrap();
+
+    app.press("role:button[恢复默认]").unwrap();
+    app.wait_for("已关闭，启动 Antigravity CLI 时不附加自定义参数").unwrap();
+
+    app.press("role:button[保存设置]").unwrap();
+    app.wait_for_gone("启动参数设置", GONE).unwrap();
+    app.wait_for("启动参数已保存").unwrap();
 }

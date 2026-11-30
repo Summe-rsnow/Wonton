@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Supported Antigravity clients that Wonton can switch accounts for and launch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,6 +25,160 @@ impl LaunchTarget {
             Self::Ide => "Antigravity IDE",
             Self::Cli => "Antigravity CLI",
         }
+    }
+}
+
+/// Default Chromium remote-debugging flag pre-populated for GUI clients.
+pub const DEFAULT_GUI_LAUNCH_ARGS: &str = "--remote-debugging-port=0";
+
+/// Per-client custom launch arguments configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct TargetLaunchArgs {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub args: String,
+}
+
+impl TargetLaunchArgs {
+    /// Default configuration for GUI clients (`Classic` and `Ide`): pre-filled
+    /// and enabled with `--remote-debugging-port=0`.
+    pub fn default_gui() -> Self {
+        Self {
+            enabled: true,
+            args: DEFAULT_GUI_LAUNCH_ARGS.to_owned(),
+        }
+    }
+
+    /// Parses the configured argument string into individual CLI tokens.
+    pub fn parsed(&self) -> Result<Vec<String>, String> {
+        parse_launch_args(&self.args)
+    }
+
+    /// Returns parsed arguments when enabled, or an empty list when disabled.
+    pub fn active_args(&self) -> Result<Vec<String>, String> {
+        if !self.enabled {
+            return Ok(Vec::new());
+        }
+        self.parsed()
+    }
+}
+
+fn default_gui_target_args() -> TargetLaunchArgs {
+    TargetLaunchArgs::default_gui()
+}
+
+/// Independent launch argument settings for each Antigravity client target.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaunchArgsConfig {
+    #[serde(default = "default_gui_target_args")]
+    pub classic: TargetLaunchArgs,
+    #[serde(default = "default_gui_target_args")]
+    pub ide: TargetLaunchArgs,
+    #[serde(default)]
+    pub cli: TargetLaunchArgs,
+}
+
+impl Default for LaunchArgsConfig {
+    fn default() -> Self {
+        Self {
+            classic: TargetLaunchArgs::default_gui(),
+            ide: TargetLaunchArgs::default_gui(),
+            cli: TargetLaunchArgs::default(),
+        }
+    }
+}
+
+impl LaunchArgsConfig {
+    pub fn for_target(&self, target: LaunchTarget) -> &TargetLaunchArgs {
+        match target {
+            LaunchTarget::Classic => &self.classic,
+            LaunchTarget::Ide => &self.ide,
+            LaunchTarget::Cli => &self.cli,
+        }
+    }
+
+    pub fn validate_target(&self, target: LaunchTarget) -> Result<Vec<String>, String> {
+        self.for_target(target).active_args()
+    }
+
+    /// Human-readable short names of targets that currently have enabled, non-empty launch args.
+    pub fn enabled_summary(&self) -> Vec<&'static str> {
+        let mut active = Vec::new();
+        for (target, name) in [
+            (LaunchTarget::Classic, "经典版"),
+            (LaunchTarget::Ide, "IDE"),
+            (LaunchTarget::Cli, "CLI"),
+        ] {
+            let cfg = self.for_target(target);
+            if cfg.enabled && !cfg.args.trim().is_empty() {
+                active.push(name);
+            }
+        }
+        active
+    }
+}
+
+/// Splits a launch-argument string into individual arguments, supporting
+/// whitespace/newline separators and single/double quoted segments.
+pub fn parse_launch_args(raw: &str) -> Result<Vec<String>, String> {
+    let mut args = Vec::new();
+    let mut current = String::new();
+    let mut in_token = false;
+    let mut quote: Option<char> = None;
+    let mut chars = raw.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        match quote {
+            Some(q) => {
+                if ch == q {
+                    quote = None;
+                } else if q == '"' && ch == '\\' && chars.peek() == Some(&'"') {
+                    if let Some(escaped) = chars.next() {
+                        current.push(escaped);
+                    }
+                } else {
+                    current.push(ch);
+                }
+            }
+            None => {
+                if ch.is_whitespace() {
+                    if in_token {
+                        args.push(std::mem::take(&mut current));
+                        in_token = false;
+                    }
+                } else if ch == '"' || ch == '\'' {
+                    quote = Some(ch);
+                    in_token = true;
+                } else {
+                    current.push(ch);
+                    in_token = true;
+                }
+            }
+        }
+    }
+
+    if quote.is_some() {
+        return Err("启动参数存在未闭合的引号".to_owned());
+    }
+    if in_token {
+        args.push(current);
+    }
+    Ok(args)
+}
+
+/// Appends `arg` on a new line if not already present in `raw`.
+pub fn append_launch_arg_if_missing(raw: &str, arg: &str) -> String {
+    if let Ok(parsed) = parse_launch_args(raw)
+        && parsed.iter().any(|existing| existing == arg)
+    {
+        return raw.to_owned();
+    }
+    let trimmed = raw.trim_end();
+    if trimmed.is_empty() {
+        arg.to_owned()
+    } else {
+        format!("{trimmed}\n{arg}")
     }
 }
 
@@ -132,6 +286,13 @@ pub fn chromium_args(proxy: &ProxyConfig) -> Vec<String> {
     ]
 }
 
+/// Combines proxy-related Chromium flags with user-configured extra launch arguments.
+pub fn build_gui_args(proxy: &ProxyConfig, extra_args: &[String]) -> Vec<String> {
+    let mut args = chromium_args(proxy);
+    args.extend(extra_args.iter().cloned());
+    args
+}
+
 /// Known install locations for classic Antigravity.
 pub fn detect_target() -> Option<PathBuf> {
     detect_target_for(LaunchTarget::Classic)
@@ -226,36 +387,43 @@ fn home_dir() -> Option<PathBuf> {
 }
 
 /// Starts the specified Antigravity client (`Classic`, `Ide`, or `Cli`) behind
-/// `proxy` without altering account credentials.
-pub fn launch_target(target: LaunchTarget, proxy: &ProxyConfig) -> Result<u32, String> {
+/// `proxy` with optional custom `launch_args`, without altering account credentials.
+pub fn launch_target(
+    target: LaunchTarget,
+    proxy: &ProxyConfig,
+    launch_args: &LaunchArgsConfig,
+) -> Result<u32, String> {
     proxy.validate()?;
+    let extra_args = launch_args.validate_target(target)?;
     match target {
         LaunchTarget::Classic => {
             let exe = detect_target_for(LaunchTarget::Classic)
                 .ok_or_else(|| "没有找到 Antigravity.exe，请确认已安装或已改到默认目录".to_owned())?;
-            spawn_gui(&exe, proxy)
+            spawn_gui(&exe, proxy, &extra_args)
         }
         LaunchTarget::Ide => {
             let exe = detect_target_for(LaunchTarget::Ide)
                 .ok_or_else(|| "没有找到 Antigravity IDE，请确认已安装".to_owned())?;
-            spawn_gui(&exe, proxy)
+            spawn_gui(&exe, proxy, &extra_args)
         }
         LaunchTarget::Cli => {
             let exe = detect_target_for(LaunchTarget::Cli)
                 .ok_or_else(|| "没有找到 agy.exe，请确认已安装 Antigravity CLI".to_owned())?;
-            spawn_cli_console(&exe, proxy)
+            spawn_cli_console(&exe, proxy, &extra_args)
         }
     }
 }
 
 /// Writes `creds` for `target`, closes any stale GUI instance of `target`,
-/// and launches it behind `proxy`.
+/// and launches it behind `proxy` with optional custom `launch_args`.
 pub fn switch_and_launch(
     target: LaunchTarget,
     proxy: &ProxyConfig,
+    launch_args: &LaunchArgsConfig,
     creds: &SwitchCredentials,
 ) -> Result<LaunchOutcome, String> {
     proxy.validate()?;
+    let extra_args = launch_args.validate_target(target)?;
     match target {
         LaunchTarget::Classic | LaunchTarget::Ide => {
             let exe = detect_target_for(target).ok_or_else(|| match target {
@@ -283,7 +451,7 @@ pub fn switch_and_launch(
                     log::warn!("注入本地数据库失败（已回退至系统凭据）：{err}");
                 }
             }
-            let pid = spawn_gui(&exe, proxy)?;
+            let pid = spawn_gui(&exe, proxy, &extra_args)?;
             Ok(LaunchOutcome::Started { pid })
         }
         LaunchTarget::Cli => {
@@ -291,7 +459,7 @@ pub fn switch_and_launch(
             write_windows_keyring(creds)?;
             write_file_credentials(creds, true)?;
             if let Some(cli) = detect_target_for(LaunchTarget::Cli) {
-                let pid = spawn_cli_console(&cli, proxy)?;
+                let pid = spawn_cli_console(&cli, proxy, &extra_args)?;
                 Ok(LaunchOutcome::Started { pid })
             } else {
                 Ok(LaunchOutcome::CredentialsOnly)
@@ -300,11 +468,11 @@ pub fn switch_and_launch(
     }
 }
 
-fn spawn_gui(target: &Path, proxy: &ProxyConfig) -> Result<u32, String> {
+fn spawn_gui(target: &Path, proxy: &ProxyConfig, extra_args: &[String]) -> Result<u32, String> {
     let directory = target.parent().map(PathBuf::from).unwrap_or_default();
     let mut command = Command::new(target);
     command
-        .args(chromium_args(proxy))
+        .args(build_gui_args(proxy, extra_args))
         .envs(env_vars(proxy))
         .current_dir(directory);
     #[cfg(windows)]
@@ -320,7 +488,11 @@ fn spawn_gui(target: &Path, proxy: &ProxyConfig) -> Result<u32, String> {
         .map_err(|e| format!("启动失败：{e}"))
 }
 
-fn spawn_cli_console(cli: &Path, proxy: &ProxyConfig) -> Result<u32, String> {
+fn spawn_cli_console(
+    cli: &Path,
+    proxy: &ProxyConfig,
+    extra_args: &[String],
+) -> Result<u32, String> {
     let directory = home_dir().unwrap_or_else(|| cli.parent().map(PathBuf::from).unwrap_or_default());
     #[cfg(windows)]
     {
@@ -330,6 +502,7 @@ fn spawn_cli_console(cli: &Path, proxy: &ProxyConfig) -> Result<u32, String> {
         command
             .arg("/k")
             .arg(cli)
+            .args(extra_args)
             .envs(env_vars(proxy))
             .current_dir(directory)
             .creation_flags(CREATE_NEW_CONSOLE);
@@ -341,6 +514,7 @@ fn spawn_cli_console(cli: &Path, proxy: &ProxyConfig) -> Result<u32, String> {
     #[cfg(not(windows))]
     {
         Command::new(cli)
+            .args(extra_args)
             .envs(env_vars(proxy))
             .current_dir(directory)
             .spawn()
@@ -711,5 +885,80 @@ mod tests {
         assert!(is_ide_path(Path::new(r"C:\Users\u\AppData\Local\Programs\Antigravity IDE\Antigravity IDE.exe")));
         assert!(is_ide_path(Path::new(r"/usr/bin/antigravity-ide")));
         assert!(!is_ide_path(Path::new(r"C:\Users\u\AppData\Local\Programs\Antigravity\Antigravity.exe")));
+    }
+
+    #[test]
+    fn default_launch_args_enable_remote_debugging_for_gui_targets_only() {
+        let cfg = LaunchArgsConfig::default();
+        assert_eq!(
+            cfg.validate_target(LaunchTarget::Classic).unwrap(),
+            vec!["--remote-debugging-port=0"]
+        );
+        assert_eq!(
+            cfg.validate_target(LaunchTarget::Ide).unwrap(),
+            vec!["--remote-debugging-port=0"]
+        );
+        assert!(cfg.validate_target(LaunchTarget::Cli).unwrap().is_empty());
+        assert_eq!(cfg.enabled_summary(), vec!["经典版", "IDE"]);
+    }
+
+    #[test]
+    fn parses_launch_args_with_newlines_quotes_and_windows_paths() {
+        let parsed = parse_launch_args(
+            "--remote-debugging-port=0\n--user-data-dir=\"C:\\Users\\Demo User\\Data\" '--lang=zh-CN' --disable-gpu",
+        )
+        .expect("parsed args");
+        assert_eq!(
+            parsed,
+            vec![
+                "--remote-debugging-port=0",
+                "--user-data-dir=C:\\Users\\Demo User\\Data",
+                "--lang=zh-CN",
+                "--disable-gpu",
+            ]
+        );
+        assert!(parse_launch_args("   \n\t ").unwrap().is_empty());
+        assert!(parse_launch_args("--user-data-dir=\"unclosed").is_err());
+    }
+
+    #[test]
+    fn builds_gui_args_with_per_target_isolation_and_toggle() {
+        let mut cfg = LaunchArgsConfig::default();
+        cfg.classic.enabled = false;
+        cfg.ide.args = "--remote-debugging-port=0\n--disable-gpu".to_owned();
+        cfg.cli.enabled = true;
+        cfg.cli.args = "--verbose".to_owned();
+
+        let classic_extra = cfg.validate_target(LaunchTarget::Classic).unwrap();
+        let ide_extra = cfg.validate_target(LaunchTarget::Ide).unwrap();
+        let cli_extra = cfg.validate_target(LaunchTarget::Cli).unwrap();
+
+        let proxy = ProxyConfig::default();
+        assert_eq!(
+            build_gui_args(&proxy, &classic_extra),
+            vec![
+                "--proxy-server=http://127.0.0.1:7890",
+                "--proxy-bypass-list=localhost;127.0.0.1;[::1]",
+            ]
+        );
+        assert_eq!(
+            build_gui_args(&proxy, &ide_extra),
+            vec![
+                "--proxy-server=http://127.0.0.1:7890",
+                "--proxy-bypass-list=localhost;127.0.0.1;[::1]",
+                "--remote-debugging-port=0",
+                "--disable-gpu",
+            ]
+        );
+        assert_eq!(cli_extra, vec!["--verbose"]);
+
+        assert_eq!(
+            append_launch_arg_if_missing("--disable-gpu", "--remote-debugging-port=0"),
+            "--disable-gpu\n--remote-debugging-port=0"
+        );
+        assert_eq!(
+            append_launch_arg_if_missing("--remote-debugging-port=0", "--remote-debugging-port=0"),
+            "--remote-debugging-port=0"
+        );
     }
 }

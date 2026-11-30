@@ -6,6 +6,7 @@ mod dialogs;
 mod format;
 mod google;
 mod launch;
+mod launch_args_dialog;
 mod localdb;
 mod shell;
 mod store;

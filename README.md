@@ -10,7 +10,7 @@
 基于 **Rust + [NSH](https://github.com/longbridge/nsh) + [Bento](https://github.com/Summe-rsnow/Bento) `v1.2.0`** 构建，纯原生渲染，无 JavaScript 运行时开销。
 
 <p>
-  <a href="https://github.com/Summe-rsnow/Wonton/releases"><img src="https://img.shields.io/badge/Version-v1.4.0-1a73e8?style=flat-square" alt="Version v1.4.0" /></a>
+  <a href="https://github.com/Summe-rsnow/Wonton/releases"><img src="https://img.shields.io/badge/Version-v1.4.1-1a73e8?style=flat-square" alt="Version v1.4.1" /></a>
   <img src="https://img.shields.io/badge/Rust-2024-orange?style=flat-square&logo=rust" alt="Rust 2024" />
   <img src="https://img.shields.io/badge/Platform-Windows-0ea5e9?style=flat-square" alt="Platform Windows" />
   <img src="https://img.shields.io/badge/UI-NSH%20Native-6366f1?style=flat-square" alt="UI NSH Native" />
@@ -80,7 +80,7 @@
   - **本机导入**：直接读取本机已登录 Antigravity 客户端的 `state.vscdb`，解析 protobuf 自动提取 `refresh_token`（Windows）。
   - **选中即局部操作**：勾选账号后，工具栏的**导出**与**刷新**会自动切换为针对**已选账号**（未勾选时作用于全部账号），并支持工具栏一键**批量删除**（带二次确认）。
 - **🚀 多端凭证切换与启动**
-  - 工具栏右侧集成 **Antigravity 经典版**、**Antigravity IDE**、**Antigravity CLI (`agy`)** 三个直达启动按钮；账号行支持一键**刷新凭证并切换账号后启动对应客户端**（自动继承进程级代理设置）。
+  - 工具栏右侧集成 **启动参数设置**（可分别为 **Antigravity 经典版**、**Antigravity IDE** 与 **Antigravity CLI (`agy`)** 单独配置启动附加参数，经典版与 IDE 默认预填并启用 `--remote-debugging-port=0`，支持一键开关、引号路径解析与快捷预设），以及 **经典版**、**IDE**、**CLI (`agy`)** 三个直达启动按钮；账号行支持一键**刷新凭证并切换账号后启动对应客户端**（自动继承进程级代理与启动参数设置）。
   - 自动持久化记录并在卡片上高亮标记 **「上次使用」** 的账号（附带语义强调边框），切换启动新账号时自动迁移标记，删除该账号时自动清除。
 - **🖥️ 原生桌面体验与版本更新**
   - 顶栏采用家族统一布局（右置跟随系统 / 浅色 / 深色三模式切换器），实时展示当前版本号，提供「关于」界面，支持一键检测 **GitHub Releases** 最新版本并直达发布页下载。
@@ -137,7 +137,7 @@ Wonton/
 │   └── release.yml         # Tag 推送自动构建并发布 GitHub Release 工作流
 ├── assets/                 # 应用图标、Logo、品牌标与 64×64 托盘图标
 ├── docs/screenshots/       # README 展示截图（已脱敏）
-├── nsh.json                # 应用元信息、版本号（1.4.0）、窗口配置与主题声明
+├── nsh.json                # 应用元信息、版本号（1.4.1）、窗口配置与主题声明
 ├── theme.json              # 浅色 / 深色语义色 Token（含 success / warning / scrim）
 ├── DESIGN.md               # 设计规范、布局约束与动效清单
 ├── src/
@@ -145,6 +145,7 @@ Wonton/
 │   ├── main.rs             # 桌面二进制入口
 │   ├── shell.rs            # 主界面：顶栏、代理与启动工具栏、账号卡片列表
 │   ├── add_dialog.rs       # 添加账号弹窗（网页授权 / 手动 Token / 本机导入）
+│   ├── launch_args_dialog.rs # 启动参数弹窗（经典版 / IDE / CLI 独立配置）
 │   ├── dialogs.rs          # 删除确认与批量导入进度弹窗（关闭询问与关于弹窗复用 Bento）
 │   ├── store/
 │   │   ├── mod.rs          # 全局响应式状态、AEAD 加密存储与卡片视图投影
@@ -170,7 +171,7 @@ Wonton/
 | 工具 | 当前版本 | 仓库地址 | 定位与职责 |
 |---|---|---|---|
 | **Bento** | `v1.3.1` | [Summe-rsnow/Bento](https://github.com/Summe-rsnow/Bento) | 共享原生 UI 组件库、统一 24×24 图标库与桌面壳基础设施 |
-| **Wonton** | `v1.4.0` | [Summe-rsnow/Wonton](https://github.com/Summe-rsnow/Wonton) | 专为 Antigravity 打造的进程级独立代理与多账号额度管理工具 |
+| **Wonton** | `v1.4.1` | [Summe-rsnow/Wonton](https://github.com/Summe-rsnow/Wonton) | 专为 Antigravity 打造的进程级独立代理与多账号额度管理工具 |
 | **Sundae** | `v1.2.0` | [Summe-rsnow/Sundae](https://github.com/Summe-rsnow/Sundae) | 专为 Windows Scoop 打造的轻快原生桌面软件包管理器 |
 | **Ramen** | `v1.2.0` | [Summe-rsnow/Ramen](https://github.com/Summe-rsnow/Ramen) | 专为 Windows 打造的极速桌面文件搜索与即时索引检索工具 |
 | **Mango** | `v1.0.0` | [Summe-rsnow/Mango](https://github.com/Summe-rsnow/Mango) | 轻量高性能原生本地漫画阅读器 |
