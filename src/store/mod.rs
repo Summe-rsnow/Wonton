@@ -927,13 +927,16 @@ mod tests {
     #[test]
     fn reads_an_older_state_without_the_newer_fields_and_ignores_legacy_enterprise() {
         let saved: Saved = serde_json::from_str(
-            r#"{"accounts":[{"email":"a@b.c","refresh_token":"1//0gT"},{"email":"old@b.c","refresh_token":"1//0gE","kind":"Enterprise","tier":"Enterprise"}]}"#,
+            r#"{"accounts":[{"email":"a@b.c","refresh_token":"1//0gT"},{"email":"old@b.c","refresh_token":"1//0gE","kind":"Enterprise","tier":"Enterprise","models":[{"name":"Claude 5.5&4.6 / GPT","remaining":0.8,"weekly_remaining":0.9}]}]}"#,
         )
         .expect("saved");
         assert_eq!(saved.accounts.len(), 2);
         assert_eq!(saved.accounts[0].tier, None);
         assert_eq!(saved.accounts[1].tier, None);
         assert!(saved.accounts[0].models.is_empty());
+        let migrated = google::summarize_quotas(&saved.accounts[1].models);
+        assert_eq!(migrated.len(), 1);
+        assert_eq!(migrated[0].name, "Claude 5.5 / GPT");
         assert_eq!(saved.proxy.host, "127.0.0.1");
         assert!(saved.proxy.enabled);
         assert_eq!(saved.launch_args, LaunchArgsConfig::default());
@@ -1253,8 +1256,18 @@ mod tests {
     }
 }
 
+#[cfg(test)]
 fn encode_seed_storage_entry(
     accounts: Vec<(&str, AccountTier, Vec<ModelQuota>, Option<i64>)>,
+    theme: ThemeMode,
+    last_used_email: Option<&str>,
+) -> (String, String) {
+    encode_seed_storage_entry_with_proxy(accounts, SavedProxy::default(), theme, last_used_email)
+}
+
+fn encode_seed_storage_entry_with_proxy(
+    accounts: Vec<(&str, AccountTier, Vec<ModelQuota>, Option<i64>)>,
+    proxy: SavedProxy,
     theme: ThemeMode,
     last_used_email: Option<&str>,
 ) -> (String, String) {
@@ -1270,7 +1283,7 @@ fn encode_seed_storage_entry(
                 fetched_at,
             })
             .collect(),
-        proxy: SavedProxy::default(),
+        proxy,
         launch_args: LaunchArgsConfig::default(),
         theme,
         close_behavior: CloseBehavior::Ask,
@@ -1302,6 +1315,23 @@ pub(crate) fn seed_headless_storage_entry_for_test(
     accounts: &[(&str, &str)],
     last_used_email: Option<&str>,
 ) -> (String, String) {
+    let def = SavedProxy::default();
+    seed_headless_storage_entry_with_proxy_for_test(
+        accounts,
+        def.enabled,
+        &def.host,
+        def.port,
+        last_used_email,
+    )
+}
+
+pub(crate) fn seed_headless_storage_entry_with_proxy_for_test(
+    accounts: &[(&str, &str)],
+    proxy_enabled: bool,
+    proxy_host: &str,
+    proxy_port: u16,
+    last_used_email: Option<&str>,
+) -> (String, String) {
     let now = unix_ms() as i64;
     let items = accounts
         .iter()
@@ -1322,5 +1352,15 @@ pub(crate) fn seed_headless_storage_entry_for_test(
             (*email, tier, models, Some(now))
         })
         .collect();
-    encode_seed_storage_entry(items, ThemeMode::Light, last_used_email)
+    encode_seed_storage_entry_with_proxy(
+        items,
+        SavedProxy {
+            enabled: proxy_enabled,
+            protocol: "http".to_owned(),
+            host: proxy_host.to_owned(),
+            port: proxy_port,
+        },
+        ThemeMode::Light,
+        last_used_email,
+    )
 }

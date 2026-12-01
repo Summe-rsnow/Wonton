@@ -390,7 +390,7 @@ fn is_ignored_model(name: &str) -> bool {
 }
 
 /// Upstream Antigravity currently maintains three distinct quota pools:
-/// `Gemini`, `Gemini Argon`, and `Claude / GPT` (with 4.6 / 5.5 versions).
+/// `Gemini`, `Gemini Argon`, and `Claude 5.5 / GPT`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum QuotaBucket {
     Gemini,
@@ -462,7 +462,10 @@ fn is_legacy_quota_model(name: &str, bucket: QuotaBucket) -> bool {
                 || lower == "gemini 3 flash"
         }
         QuotaBucket::ClaudeGpt => {
-            let old_claude = ["3.5", "3-5", "3.7", "3-7", "4.0", "4-0", "4.1", "4-1", "4.5", "4-5"];
+            let old_claude = [
+                "3.5", "3-5", "3.7", "3-7", "4.0", "4-0", "4.1", "4-1", "4.5", "4-5", "4.6",
+                "4-6",
+            ];
             let bad_thinking = (lower.contains("sonnet") || lower.contains("5.5") || lower.contains("5-5"))
                 && lower.contains("thinking");
             bad_thinking || old_claude.iter().any(|ver| lower.contains(ver))
@@ -476,6 +479,11 @@ fn is_pre_gemini3(name: &str) -> bool {
     ["1.5", "1-5", "2.0", "2-0", "2.5", "2-5"]
         .iter()
         .any(|ver| lower.contains(ver))
+}
+
+fn is_retired_claude(name: &str) -> bool {
+    let lower = name.trim().to_lowercase();
+    ["4.6", "4-6"].iter().any(|ver| lower.contains(ver))
 }
 
 fn extract_claude_versions(text: &str) -> Vec<(u32, u32)> {
@@ -507,7 +515,7 @@ fn extract_claude_versions(text: &str) -> Vec<(u32, u32)> {
                 if let (Ok(maj), Ok(min)) = (
                     lower[maj_start..min_start - 1].parse::<u32>(),
                     lower[min_start..i].parse::<u32>(),
-                ) && maj >= 4
+                ) && (maj >= 5 || (maj == 4 && min > 6))
                     && min < 20
                     && !out.contains(&(maj, min))
                 {
@@ -605,7 +613,7 @@ fn aggregate_bucket(label: &str, items: &[&ModelQuota]) -> Option<ModelQuota> {
 }
 
 /// Collapses raw per-variant quotas into the three Antigravity quota pools
-/// (`Gemini`, `Gemini Argon`, and `Claude [4.6/5.5] / GPT`).
+/// (`Gemini`, `Gemini Argon`, and `Claude 5.5 / GPT`).
 pub fn summarize_quotas(models: &[ModelQuota]) -> Vec<ModelQuota> {
     let mut primary: [Vec<&ModelQuota>; 3] = [Vec::new(), Vec::new(), Vec::new()];
     let mut fallback: [Vec<&ModelQuota>; 3] = [Vec::new(), Vec::new(), Vec::new()];
@@ -1084,7 +1092,7 @@ fn model_reset_fallbacks(items: &[&ModelQuota], now_ms: i64) -> (Option<String>,
 }
 
 /// Resolves subscription tier and the three quota pools (`Gemini`,
-/// `Gemini Argon`, `Claude [4.6/5.5] / GPT`) from `fetchAvailableModels`,
+/// `Gemini Argon`, `Claude 5.5 / GPT`) from `fetchAvailableModels`,
 /// `retrieveUserQuotaSummary`, and `loadCodeAssist`.
 pub fn build_account_quotas(
     models_body: &str,
@@ -1156,7 +1164,10 @@ fn build_account_quotas_at(
             };
             let slot = bucket as usize;
             if is_legacy {
-                if !is_pre_gemini3(&item.name) {
+                if !is_pre_gemini3(&item.name)
+                    && !is_retired_claude(&item.name)
+                    && !is_retired_claude(&item.id)
+                {
                     fallback[slot].push(entry);
                 }
             } else {
@@ -1775,8 +1786,10 @@ mod tests {
                 "gemini-3.8-flash-low": {"displayName": "Gemini 3.8 Flash (Low)", "quotaInfo": {"remainingFraction": 0.9}},
                 "gemini-3-flash": {"displayName": "Gemini 3 Flash", "quotaInfo": {"remainingFraction": 0.5}},
                 "gemini-3.1-flash-image": {"displayName": "Gemini 3.1 Flash Image", "quotaInfo": {"remainingFraction": 1.0}},
-                "claude-sonnet-4-6": {"displayName": "Claude Sonnet 4.6", "quotaInfo": {"remainingFraction": 0.6, "resetTime": "2026-11-20T00:00:00Z"}},
-                "claude-opus-4-6-thinking": {"displayName": "Claude Opus 4.6 (Thinking)", "quotaInfo": {"remainingFraction": 0.6}},
+                "claude-sonnet-4-6": {"displayName": "Claude Sonnet 4.6", "quotaInfo": {"remainingFraction": 0.1, "resetTime": "2026-11-19T00:00:00Z"}},
+                "claude-opus-4-6-thinking": {"displayName": "Claude Opus 4.6 (Thinking)", "quotaInfo": {"remainingFraction": 0.1}},
+                "claude-sonnet-5-5": {"displayName": "Claude Sonnet 5.5", "quotaInfo": {"remainingFraction": 0.6, "resetTime": "2026-11-20T00:00:00Z"}},
+                "claude-opus-5-5-high": {"displayName": "Claude Opus 5.5 (High)", "quotaInfo": {"remainingFraction": 0.6}},
                 "gpt-oss-120b-medium": {"displayName": "GPT-OSS 120B (Medium)", "quotaInfo": {"remainingFraction": 0.6}},
                 "disabled-one": {"displayName": "Disabled", "disabled": true, "quotaInfo": {"remainingFraction": 0.0}}
             }
@@ -1784,7 +1797,7 @@ mod tests {
         let parsed = parse_quota(body).expect("parse");
         let summary = summarize_quotas(&parsed);
         let names: Vec<&str> = summary.iter().map(|q| q.name.as_str()).collect();
-        assert_eq!(names, vec!["Gemini", "Claude 4.6 / GPT"]);
+        assert_eq!(names, vec!["Gemini", "Claude 5.5 / GPT"]);
         assert_eq!(summary[0].remaining, 0.8);
         assert_eq!(summary[0].reset.as_deref(), Some("2026-11-18T14:00:00Z"));
         assert_eq!(summary[1].remaining, 0.6);
@@ -1830,13 +1843,13 @@ mod tests {
                 "gpt-oss-120b-medium": {"displayName":"GPT-OSS 120B (Medium)","quotaInfo":{"remainingFraction":0.7}}
             }
         }"#;
-        // Pro with explicit Argon group receives Argon weekly quota 0.65, Gemini dual 5h (0.85) + weekly (0.95), and Claude 5.5&4.6 / GPT
+        // Pro with explicit Argon group receives Argon weekly quota 0.65, Gemini dual 5h (0.85) + weekly (0.95), and Claude 5.5 / GPT (ignoring retired 4.6)
         let pro_with_argon =
             build_account_quotas(models_json, Some(&groups), Some(AccountTier::Pro))
                 .expect("pro argon");
         assert_eq!(pro_with_argon.tier, Some(AccountTier::Pro));
         let names: Vec<&str> = pro_with_argon.models.iter().map(|m| m.name.as_str()).collect();
-        assert_eq!(names, vec!["Gemini", "Claude 5.5&4.6 / GPT", "Gemini Argon"]);
+        assert_eq!(names, vec!["Gemini", "Claude 5.5 / GPT", "Gemini Argon"]);
         assert!((pro_with_argon.models[0].remaining - 0.85).abs() < 1e-4);
         assert_eq!(pro_with_argon.models[0].weekly_remaining, Some(0.95));
         assert!(!pro_with_argon.models[0].is_weekly_only);
@@ -1844,13 +1857,13 @@ mod tests {
         assert!(pro_with_argon.models[2].is_weekly_only);
         assert_eq!(pro_with_argon.models[2].weekly_remaining, Some(0.65));
 
-        // Free without Argon group gets only Gemini (weekly-only 0.95) + Claude (weekly-only)
+        // Free without Argon group gets only Gemini (weekly-only 0.95) + Claude 5.5 / GPT (weekly-only)
         let no_argon_groups = &groups[..2];
         let free_res =
             build_account_quotas(models_json, Some(no_argon_groups), Some(AccountTier::Free))
                 .expect("free");
         let free_names: Vec<&str> = free_res.models.iter().map(|m| m.name.as_str()).collect();
-        assert_eq!(free_names, vec!["Gemini", "Claude 5.5&4.6 / GPT"]);
+        assert_eq!(free_names, vec!["Gemini", "Claude 5.5 / GPT"]);
         assert!(free_res.models[0].is_weekly_only);
         assert!((free_res.models[0].remaining - 0.95).abs() < 1e-4);
 
@@ -1859,10 +1872,24 @@ mod tests {
             build_account_quotas(models_json, Some(no_argon_groups), Some(AccountTier::Ultra))
                 .expect("ultra");
         let ultra_names: Vec<&str> = ultra_res.models.iter().map(|m| m.name.as_str()).collect();
-        assert_eq!(ultra_names, vec!["Gemini", "Claude 5.5&4.6 / GPT", "Gemini Argon"]);
+        assert_eq!(ultra_names, vec!["Gemini", "Claude 5.5 / GPT", "Gemini Argon"]);
         assert!((ultra_res.models[2].remaining - 0.95).abs() < 1e-4);
         assert_eq!(ultra_res.models[2].weekly_remaining, Some(0.95));
         assert!(ultra_res.models[2].is_weekly_only);
+
+        // An account whose catalog only carries retired Claude 4.6 (without 5.5 or GPT) omits the Claude pool.
+        let retired_only_models = r#"{
+            "models": {
+                "gemini-3.1-pro-high": {"displayName":"Gemini 3.1 Pro (High)"},
+                "claude-sonnet-4-6": {"displayName":"Claude Sonnet 4.6","quotaInfo":{"remainingFraction":0.7}},
+                "claude-opus-4-6-thinking": {"displayName":"Claude Opus 4.6 (Thinking)","quotaInfo":{"remainingFraction":0.7}}
+            }
+        }"#;
+        let retired_res =
+            build_account_quotas(retired_only_models, Some(no_argon_groups), Some(AccountTier::Pro))
+                .expect("retired claude omitted");
+        let retired_names: Vec<&str> = retired_res.models.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(retired_names, vec!["Gemini"]);
 
         // When retrieveUserQuotaSummary provides real 5H and weekly buckets (e.g. 5H=100%/5h, weekly=21%/4d18h),
         // fetchAvailableModels's combined min quotaInfo (which reports weekly 21%/4d18h when weekly < 5H)
@@ -1909,16 +1936,38 @@ mod tests {
             Some("2026-11-26T06:00:00Z")
         );
 
-        // Reloading already-summarized rows via summarize_quotas preserves both 5H and weekly windows and multi-version labels.
+        // Reloading already-summarized rows via summarize_quotas preserves both 5H and weekly windows and migrates legacy labels.
         let reloaded = summarize_quotas(&pro_with_argon.models);
         assert_eq!(reloaded.len(), 3);
         assert_eq!(reloaded[0].name, "Gemini");
         assert!((reloaded[0].remaining - 0.85).abs() < 1e-4);
         assert_eq!(reloaded[0].weekly_remaining, Some(0.95));
-        assert_eq!(reloaded[1].name, "Claude 5.5&4.6 / GPT");
+        assert_eq!(reloaded[1].name, "Claude 5.5 / GPT");
         assert_eq!(reloaded[2].name, "Gemini Argon");
         assert!(reloaded[2].is_weekly_only);
         assert_eq!(reloaded[2].weekly_remaining, Some(0.65));
+
+        let legacy_persisted = vec![
+            ModelQuota {
+                name: "Claude 5.5&4.6 / GPT".to_owned(),
+                remaining: 0.7,
+                reset: None,
+                weekly_remaining: Some(0.9),
+                weekly_reset: None,
+                is_weekly_only: false,
+            },
+        ];
+        assert_eq!(summarize_quotas(&legacy_persisted)[0].name, "Claude 5.5 / GPT");
+
+        let legacy_46_only = vec![ModelQuota {
+            name: "Claude 4.6 / GPT".to_owned(),
+            remaining: 0.7,
+            reset: None,
+            weekly_remaining: Some(0.9),
+            weekly_reset: None,
+            is_weekly_only: false,
+        }];
+        assert_eq!(summarize_quotas(&legacy_46_only)[0].name, "Claude / GPT");
         assert!(is_retryable_io_error(
             "经代理 http://127.0.0.1:7890 请求失败：io: unexpected end of file"
         ));
@@ -2025,7 +2074,7 @@ mod tests {
         // When fetchAvailableModels only has a 5H reset (<= 6h), it fills 5H reset and does NOT pollute weekly_reset.
         let models_5h_only = r#"{
             "models": {
-                "claude-sonnet-4-6": {"displayName":"Claude Sonnet 4.6","quotaInfo":{"remainingFraction":1.0,"resetTime":"2026-11-25T14:30:00Z"}}
+                "claude-sonnet-5-5": {"displayName":"Claude Sonnet 5.5","quotaInfo":{"remainingFraction":1.0,"resetTime":"2026-11-25T14:30:00Z"}}
             }
         }"#;
         let res_5h = build_account_quotas_at(
@@ -2035,7 +2084,7 @@ mod tests {
             now_ms,
         )
         .expect("5h fallback only");
-        let claude_5h = res_5h.models.iter().find(|m| m.name == "Claude 4.6").expect("claude");
+        let claude_5h = res_5h.models.iter().find(|m| m.name == "Claude 5.5").expect("claude");
         assert_eq!(claude_5h.reset.as_deref(), Some("2026-11-25T14:30:00Z"));
         assert_eq!(claude_5h.weekly_reset, None);
     }

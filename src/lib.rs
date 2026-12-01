@@ -33,7 +33,10 @@ fn native(registry: &mut Registry) {
     registry.register::<App>();
 }
 
-fn app_root(test_autostart: Option<bool>) -> impl IntoElement {
+fn app_root(test_autostart: Option<bool>, test_silent: Option<bool>) -> impl IntoElement {
+    if let Some(silent) = test_silent {
+        bento::shell::set_silent_launch_for_test(silent);
+    }
     match test_autostart {
         Some(initial) => {
             store::load_without_os_autostart();
@@ -55,13 +58,19 @@ fn app_root(test_autostart: Option<bool>) -> impl IntoElement {
 /// accounts are read once, before the screen is built.
 #[component]
 pub fn App() -> impl IntoElement {
-    app_root(None)
+    app_root(None, None)
 }
 
 #[doc(hidden)]
 #[component]
 pub fn TestApp() -> impl IntoElement {
-    app_root(Some(false))
+    app_root(Some(false), Some(false))
+}
+
+#[doc(hidden)]
+#[component]
+pub fn SilentTestApp() -> impl IntoElement {
+    app_root(Some(false), Some(true))
 }
 
 #[doc(hidden)]
@@ -70,4 +79,21 @@ pub fn seed_storage_entry_with_last_used_for_test(
     last_used_email: Option<&str>,
 ) -> (String, String) {
     store::seed_headless_storage_entry_for_test(accounts, last_used_email)
+}
+
+#[doc(hidden)]
+pub fn seed_storage_entry_with_proxy_for_test(
+    accounts: &[(&str, &str)],
+    proxy_enabled: bool,
+    proxy_host: &str,
+    proxy_port: u16,
+    last_used_email: Option<&str>,
+) -> (String, String) {
+    store::seed_headless_storage_entry_with_proxy_for_test(
+        accounts,
+        proxy_enabled,
+        proxy_host,
+        proxy_port,
+        last_used_email,
+    )
 }

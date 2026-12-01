@@ -957,4 +957,277 @@ mod tests {
             "expected clear_taskbar_progress to emit progress = Some(None)"
         );
     }
+
+    #[test]
+    fn silent_startup_hides_window_keeps_tray_and_proxy_and_restores_on_tray_or_reopen() {
+        use std::collections::BTreeMap;
+        use std::sync::{Arc, Mutex};
+
+        use bento::shell::DEFAULT_WINDOW_PLACEMENT_KEY;
+        use nsh_core::desktop::{
+            DesktopCommand, MenuItem as TrayMenuItem, WindowMode, WindowPlacement, WindowRequest,
+            WindowState,
+        };
+        use nsh_core::element::{Environment, Root as CoreRoot};
+        use nsh_core::prelude::*;
+        use nsh_core::storage::{StorageBackend, StorageChange};
+        use nsh_core::{
+            ApproxTextEngine, Command, Core, EventKind, EventPayload, MountBatch, MountItem,
+            NodeId, PayloadValue, ROOT_ID,
+        };
+
+        struct MemBackend {
+            entries: Mutex<BTreeMap<String, String>>,
+        }
+        impl MemBackend {
+            fn new(initial: impl IntoIterator<Item = (String, String)>) -> Arc<Self> {
+                Arc::new(Self {
+                    entries: Mutex::new(initial.into_iter().collect()),
+                })
+            }
+            fn get(&self, key: &str) -> Option<String> {
+                self.entries.lock().unwrap().get(key).cloned()
+            }
+        }
+        impl StorageBackend for MemBackend {
+            fn load(&self) -> Result<BTreeMap<String, String>, String> {
+                Ok(self.entries.lock().unwrap().clone())
+            }
+            fn write(&self, change: StorageChange) -> Result<(), String> {
+                let mut entries = self.entries.lock().unwrap();
+                match change {
+                    StorageChange::Set(k, v) => {
+                        entries.insert(k, v);
+                    }
+                    StorageChange::Remove(k) => {
+                        entries.remove(&k);
+                    }
+                    StorageChange::Clear => entries.clear(),
+                }
+                Ok(())
+            }
+        }
+
+        let saved_placement = WindowPlacement::new(
+            WindowMode::Normal,
+            Bounds::new(point(px(140.0), px(90.0)), size(px(960.0), px(680.0))),
+        );
+        let saved_placement_json = serde_json::to_string(&saved_placement).unwrap();
+        let state_entry = crate::seed_storage_entry_with_proxy_for_test(
+            &[("silent@wonton.test", "Ultra")],
+            true,
+            "127.0.0.1",
+            17890,
+            None,
+        );
+        let storage = MemBackend::new([
+            state_entry,
+            (DEFAULT_WINDOW_PLACEMENT_KEY.to_owned(), saved_placement_json.clone()),
+        ]);
+
+        let setup = |backend: Arc<MemBackend>| {
+            let mut core = Core::new(ApproxTextEngine, size(px(860.0), px(640.0)));
+            core.set_components(nsh_base::registry());
+            let mut env = Environment::default();
+            env.os = Os::Windows;
+            env.idiom = Idiom::Desktop;
+            env.window = size(px(860.0), px(640.0));
+            core.set_environment(env);
+            core.set_storage(Some(backend));
+            core
+        };
+
+        let find_main_id = |b: &MountBatch| -> NodeId {
+            b.items
+                .iter()
+                .find_map(|item| match item {
+                    nsh_core::MountItem::Command {
+                        id,
+                        command: Command::Desktop(cmd),
+                    } => match cmd.as_ref() {
+                        DesktopCommand::OpenWindow(open) if open.options.id == "main" => Some(*id),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .expect("expected OpenWindow for main")
+        };
+
+        let window_reqs = |b: &MountBatch, win_id: NodeId| -> Vec<WindowRequest> {
+            b.items
+                .iter()
+                .filter_map(|item| match item {
+                    nsh_core::MountItem::Command {
+                        id,
+                        command: Command::Desktop(cmd),
+                    } if *id == win_id => match cmd.as_ref() {
+                        DesktopCommand::Request(req) => Some(req.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect()
+        };
+
+        // 1. Silent autostart launch hides main window, installs tray, restores placement, and loads proxy/accounts.
+        let mut silent_core = setup(storage.clone());
+        silent_core.mount_root(&CoreRoot::of::<crate::SilentTestApp>());
+        let batch = silent_core.commit().unwrap();
+        let win_id = find_main_id(&batch);
+        let reqs = window_reqs(&batch, win_id);
+        assert!(
+            reqs.contains(&WindowRequest::Hide),
+            "silent startup must emit WindowRequest::Hide, got {reqs:?}"
+        );
+        assert!(
+            reqs.contains(&WindowRequest::SetPlacement(saved_placement)),
+            "silent startup must restore saved placement without showing, got {reqs:?}"
+        );
+
+        let tray = batch
+            .items
+            .iter()
+            .find_map(|item| match item {
+                nsh_core::MountItem::Command {
+                    id: ROOT_ID,
+                    command: Command::Desktop(cmd),
+                } => match cmd.as_ref() {
+                    DesktopCommand::SetTray(Some(tray)) => Some(tray.clone()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .expect("silent startup must install system tray");
+
+        assert!(
+            bento::shell::has_silent_launch_arg(["Wonton.exe", "--silent"]),
+            "canonical --silent autostart flag must be recognized"
+        );
+        assert!(
+            !bento::shell::has_silent_launch_arg(["Wonton.exe"]),
+            "normal launch without flags must not be treated as silent"
+        );
+
+        // Verify saved account & proxy configuration initialized cleanly during silent launch.
+        let texts: Vec<String> = batch
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                MountItem::Text { text, .. } => Some(text.text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.iter().any(|t| t == "共 1 个"),
+            "silent startup must load saved accounts into mounted screen; texts={texts:?}"
+        );
+        assert!(
+            batch
+                .items
+                .iter()
+                .any(|item| format!("{item:?}").contains("17890")),
+            "silent startup must load saved proxy port (17890)"
+        );
+        let hidden_state = {
+            let mut st = WindowState::new(
+                Bounds::new(point(px(0.0), px(0.0)), size(px(860.0), px(640.0))),
+                WindowPlacement::new(
+                    WindowMode::Normal,
+                    Bounds::new(point(px(0.0), px(0.0)), size(px(860.0), px(640.0))),
+                ),
+            );
+            st.visible = false;
+            st
+        };
+        let _ = silent_core.component_event(
+            win_id,
+            EventKind::Window,
+            &EventPayload::Window(Box::new(nsh_core::desktop::WindowEvent::State(Box::new(
+                hidden_state,
+            )))),
+        );
+        let _ = silent_core.commit();
+        assert_eq!(
+            storage.get(DEFAULT_WINDOW_PLACEMENT_KEY).as_deref(),
+            Some(saved_placement_json.as_str()),
+            "hidden startup state must not clobber persisted placement"
+        );
+
+        // Tray icon primary click restores, shows, and focuses the main window.
+        assert!(silent_core.component_event(
+            ROOT_ID,
+            EventKind::Menu,
+            &EventPayload::Map(vec![("id", PayloadValue::Number(f64::from(tray.click)))]),
+        ));
+        let click_batch = silent_core.commit().unwrap();
+        assert_eq!(
+            window_reqs(&click_batch, win_id),
+            vec![WindowRequest::Restore, WindowRequest::Show, WindowRequest::Focus]
+        );
+
+        // Tray menu "显示主窗口" restores, shows, and focuses the main window.
+        let show_item_id = tray
+            .menu
+            .iter()
+            .find_map(|item| match item {
+                TrayMenuItem::Action(action) if action.label == "显示主窗口" => Some(action.id),
+                _ => None,
+            })
+            .expect("missing 显示主窗口 tray menu item");
+        assert!(silent_core.component_event(
+            ROOT_ID,
+            EventKind::Menu,
+            &EventPayload::Map(vec![("id", PayloadValue::Number(f64::from(show_item_id)))]),
+        ));
+        let menu_batch = silent_core.commit().unwrap();
+        assert_eq!(
+            window_reqs(&menu_batch, win_id),
+            vec![WindowRequest::Restore, WindowRequest::Show, WindowRequest::Focus]
+        );
+
+        // singleInstance reopen also restores, shows, and focuses the main window.
+        silent_core.reopened();
+        let reopen_batch = silent_core.commit().unwrap();
+        assert_eq!(
+            window_reqs(&reopen_batch, win_id),
+            vec![WindowRequest::Restore, WindowRequest::Show, WindowRequest::Focus]
+        );
+
+        // Tray menu "关于与检查更新…" restores window and opens About dialog.
+        let about_item_id = tray
+            .menu
+            .iter()
+            .find_map(|item| match item {
+                TrayMenuItem::Action(action) if action.label == "关于与检查更新…" => Some(action.id),
+                _ => None,
+            })
+            .expect("missing 关于与检查更新… tray menu item");
+        assert!(silent_core.component_event(
+            ROOT_ID,
+            EventKind::Menu,
+            &EventPayload::Map(vec![("id", PayloadValue::Number(f64::from(about_item_id)))]),
+        ));
+        let about_batch = silent_core.commit().unwrap();
+        assert_eq!(
+            window_reqs(&about_batch, win_id),
+            vec![WindowRequest::Restore, WindowRequest::Show, WindowRequest::Focus]
+        );
+        assert!(
+            about_batch.items.iter().any(|item| matches!(
+                item,
+                MountItem::Text { text, .. } if text.text == "版本更新"
+            )),
+            "tray About action should open About dialog"
+        );
+
+        // 2. Normal launch does NOT emit WindowRequest::Hide.
+        let mut normal_core = setup(MemBackend::new([]));
+        normal_core.mount_root(&CoreRoot::of::<crate::TestApp>());
+        let normal_batch = normal_core.commit().unwrap();
+        let normal_win_id = find_main_id(&normal_batch);
+        assert!(
+            !window_reqs(&normal_batch, normal_win_id).contains(&WindowRequest::Hide),
+            "normal startup must not hide main window"
+        );
+    }
 }

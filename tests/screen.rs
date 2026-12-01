@@ -259,3 +259,53 @@ fn launch_args_dialog_shows_default_remote_debugging_and_supports_per_target_edi
     app.wait_for_gone("启动参数设置", GONE).unwrap();
     app.wait_for("启动参数已保存").unwrap();
 }
+
+#[test]
+fn normal_vs_silent_startup_hides_until_reopen_and_initializes_proxy_and_accounts() {
+    // 1. Normal launch opens the main window visible.
+    let mut normal_app = start();
+    assert!(
+        normal_app.window_state("main").unwrap().is_some_and(|s| s.visible),
+        "normal startup should show the main window"
+    );
+    drop(normal_app);
+
+    // 2. Silent autostart launch starts hidden in tray without popping up a window,
+    // while still loading persisted accounts & proxy config, and restores on singleInstance reopen.
+    let entry = nsh_app_wonton::seed_storage_entry_with_proxy_for_test(
+        &[("silent@wonton.test", "Ultra")],
+        true,
+        "127.0.0.1",
+        17890,
+        None,
+    );
+    let mut config = EngineConfig::new(Root::of::<nsh_app_wonton::SilentTestApp>());
+    config.viewport = size(px(860.0), px(640.0));
+    config.environment.os = Os::Windows;
+    config.environment.idiom = Idiom::Desktop;
+    config.storage = Some(MemoryStorage::new([entry]));
+
+    let mut app = Headless::start(config).unwrap();
+    app.idle(Duration::from_millis(50)).unwrap();
+    assert!(
+        app.window_state("main").unwrap().is_some_and(|s| !s.visible),
+        "silent startup must keep main window hidden"
+    );
+    assert!(
+        !app.screen().shows("silent@wonton.test"),
+        "hidden silent window must not expose visible UI before restore"
+    );
+
+    // singleInstance reopen restores and shows the hidden window with persisted accounts & proxy ready.
+    app.reopen().unwrap();
+    assert!(
+        app.window_state("main").unwrap().is_some_and(|s| s.visible),
+        "main window should become visible after singleInstance reopen"
+    );
+    app.wait_for("silent@wonton.test").unwrap();
+
+    // Proxy configuration initialized cleanly during silent launch and reacts normally.
+    assert!(app.screen().matches("role:switch[启用 HTTP 代理]").unwrap());
+    app.press("role:button[保存]").unwrap();
+    app.wait_for("代理已保存").unwrap();
+}
