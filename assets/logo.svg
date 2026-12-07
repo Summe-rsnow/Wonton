@@ -1,139 +1,191 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
   <defs>
-    <!-- Squircle app container clip -->
+    <!-- Unified NSH Food-Family obsidian squircle clip -->
     <clipPath id="tileClip">
       <rect x="64" y="64" width="896" height="896" rx="212"/>
     </clipPath>
 
-    <!-- Wing clips so top glint & crease occlusion stay razor-clean inside each shape -->
-    <clipPath id="leftWingClip">
-      <path d="M 192 414 C 190 388, 214 380, 246 392 C 354 432, 456 530, 534 652 C 524 684, 516 706, 512 720 C 334 720, 206 598, 192 414 Z"/>
-    </clipPath>
-    <clipPath id="rightWingClip">
-      <path d="M 832 414 C 818 598, 690 720, 512 720 C 492 678, 480 632, 484 590 C 570 492, 680 426, 778 392 C 810 380, 834 388, 832 414 Z"/>
+    <!-- Organic silky boiled wonton silhouette: ruffled translucent tail (left/bottom) + plump head (upper-right) -->
+    <clipPath id="wontonClip">
+      <path d="M 282 260
+               C 332 232, 396 258, 446 250
+               C 502 240, 566 248, 622 292
+               C 686 342, 728 424, 756 516
+               C 782 602, 790 666, 744 714
+               C 694 766, 610 762, 536 778
+               C 476 792, 434 812, 392 786
+               C 350 760, 294 748, 250 712
+               C 194 666, 198 602, 224 532
+               C 248 468, 232 414, 240 356
+               C 248 300, 256 274, 282 260 Z"/>
     </clipPath>
 
-    <!-- Deep Gemini obsidian canvas -->
+    <!-- Deep obsidian-navy family tile -->
     <linearGradient id="tileBg" x1="128" y1="72" x2="896" y2="952" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#161f33"/>
       <stop offset="52%" stop-color="#0e1320"/>
       <stop offset="100%" stop-color="#090c14"/>
     </linearGradient>
 
-    <radialGradient id="topAura" cx="512" cy="356" r="415" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#4285f4" stop-opacity="0.34"/>
-      <stop offset="48%" stop-color="#6366f1" stop-opacity="0.14"/>
+    <radialGradient id="topAura" cx="512" cy="380" r="430" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fef3c7" stop-opacity="0.18"/>
+      <stop offset="52%" stop-color="#94a3b8" stop-opacity="0.10"/>
       <stop offset="100%" stop-color="#0e1320" stop-opacity="0"/>
     </radialGradient>
 
     <linearGradient id="tileRim" x1="180" y1="64" x2="844" y2="960" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#a8c7fa" stop-opacity="0.28"/>
-      <stop offset="50%" stop-color="#4285f4" stop-opacity="0.12"/>
+      <stop offset="0%" stop-color="#f8fafc" stop-opacity="0.28"/>
+      <stop offset="50%" stop-color="#cbd5e1" stop-opacity="0.12"/>
       <stop offset="100%" stop-color="#ffffff" stop-opacity="0.06"/>
     </linearGradient>
 
-    <!-- Antigravity soft floor glow -->
-    <radialGradient id="levitateGlow" cx="512" cy="792" r="220" gradientUnits="userSpaceOnUse" gradientTransform="translate(0 712) scale(1 0.1)">
-      <stop offset="0%" stop-color="#60a5fa" stop-opacity="0.44"/>
-      <stop offset="55%" stop-color="#3b82f6" stop-opacity="0.14"/>
-      <stop offset="100%" stop-color="#3b82f6" stop-opacity="0"/>
+    <radialGradient id="levitateGlow" cx="504" cy="816" r="256" gradientUnits="userSpaceOnUse" gradientTransform="translate(0 736) scale(1 0.1)">
+      <stop offset="0%" stop-color="#f1f5f9" stop-opacity="0.28"/>
+      <stop offset="55%" stop-color="#d6d3d1" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#d6d3d1" stop-opacity="0"/>
     </radialGradient>
 
-    <!-- Inner wonton pocket with soft bounce reflection -->
-    <linearGradient id="pocketGrad" x1="512" y1="432" x2="512" y2="690" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#1c3b82"/>
-      <stop offset="55%" stop-color="#1a2c62"/>
-      <stop offset="100%" stop-color="#242357"/>
+    <!-- Base wet translucent milky-white boiled skin -->
+    <linearGradient id="skinBaseGrad" x1="220" y1="260" x2="770" y2="770" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#e9ece8"/>
+      <stop offset="28%" stop-color="#f7f7f4"/>
+      <stop offset="68%" stop-color="#eae7df"/>
+      <stop offset="100%" stop-color="#d2ccc0"/>
     </linearGradient>
-    <radialGradient id="pocketBounce" cx="512" cy="456" r="180" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#8ab4f8" stop-opacity="0.34"/>
-      <stop offset="65%" stop-color="#4285f4" stop-opacity="0.08"/>
-      <stop offset="100%" stop-color="#1a2c62" stop-opacity="0"/>
+
+    <!-- Soft diffused rosy-tan meat filling showing gently through the translucent dough (NO hard circle!) -->
+    <radialGradient id="meatCoreMain" cx="576" cy="436" r="196" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#c48a6b" stop-opacity="0.72"/>
+      <stop offset="38%" stop-color="#cfa085" stop-opacity="0.52"/>
+      <stop offset="70%" stop-color="#e0c2ae" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#e0c2ae" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="meatCoreLower" cx="468" cy="536" r="154" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#c89578" stop-opacity="0.54"/>
+      <stop offset="48%" stop-color="#d9b29a" stop-opacity="0.26"/>
+      <stop offset="100%" stop-color="#d9b29a" stop-opacity="0"/>
     </radialGradient>
 
-    <!-- Left front wing -->
-    <linearGradient id="leftWingGrad" x1="196" y1="394" x2="520" y2="718" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#8ab4f8"/>
-      <stop offset="45%" stop-color="#2b7de9"/>
-      <stop offset="100%" stop-color="#184da8"/>
+    <!-- Sculpted silky folded dough layers (filled organic ribbons, zero harsh strokes) -->
+    <linearGradient id="upperFoldGrad" x1="360" y1="300" x2="660" y2="520" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.90"/>
+      <stop offset="45%" stop-color="#f3efe7" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#d9cfc0" stop-opacity="0.18"/>
     </linearGradient>
 
-    <!-- Soft diffused ambient occlusion cast onto left wing by overlapping right fold -->
-    <linearGradient id="creaseAO" x1="504" y1="654" x2="438" y2="634" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#060912" stop-opacity="0.46"/>
-      <stop offset="45%" stop-color="#060912" stop-opacity="0.16"/>
-      <stop offset="100%" stop-color="#060912" stop-opacity="0"/>
+    <linearGradient id="lowerLipGrad" x1="340" y1="540" x2="740" y2="740" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.92"/>
+      <stop offset="52%" stop-color="#f3f1eb" stop-opacity="0.82"/>
+      <stop offset="100%" stop-color="#d8d2c6" stop-opacity="0.45"/>
     </linearGradient>
 
-    <!-- Right overlapping wing with cohesive Gemini gradient -->
-    <linearGradient id="rightWingGrad" x1="826" y1="394" x2="496" y2="718" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#b6d2fd"/>
-      <stop offset="36%" stop-color="#5c9cf8"/>
-      <stop offset="72%" stop-color="#536df2"/>
-      <stop offset="100%" stop-color="#6c5ce7"/>
+    <linearGradient id="skirtWaveShadow" x1="220" y1="380" x2="460" y2="620" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#a8a296" stop-opacity="0.34"/>
+      <stop offset="55%" stop-color="#c2bbb0" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#c2bbb0" stop-opacity="0"/>
     </linearGradient>
 
-    <!-- Delicate inner rim highlights -->
-    <linearGradient id="leftRimGrad" x1="204" y1="390" x2="518" y2="626" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#eef5ff" stop-opacity="0.72"/>
-      <stop offset="70%" stop-color="#93c5fd" stop-opacity="0.18"/>
-      <stop offset="100%" stop-color="#93c5fd" stop-opacity="0"/>
-    </linearGradient>
-    <linearGradient id="rightRimGrad" x1="820" y1="390" x2="486" y2="616" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.78"/>
-      <stop offset="68%" stop-color="#c5d9fc" stop-opacity="0.28"/>
-      <stop offset="100%" stop-color="#a78bfa" stop-opacity="0.04"/>
-    </linearGradient>
-
-    <!-- Gemini 4-point star halo & fill -->
-    <radialGradient id="starHalo" cx="512" cy="358" r="196" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#93c5fd" stop-opacity="0.44"/>
-      <stop offset="50%" stop-color="#8ab4f8" stop-opacity="0.14"/>
-      <stop offset="100%" stop-color="#8ab4f8" stop-opacity="0"/>
+    <radialGradient id="pinchValleyAO" cx="540" cy="436" r="118" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7c553b" stop-opacity="0.36"/>
+      <stop offset="55%" stop-color="#9e7459" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#9e7459" stop-opacity="0"/>
     </radialGradient>
-    <linearGradient id="starGrad" x1="422" y1="246" x2="602" y2="470" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#ffffff"/>
-      <stop offset="46%" stop-color="#d7e7fe"/>
-      <stop offset="82%" stop-color="#8ab4f8"/>
-      <stop offset="100%" stop-color="#a78bfa"/>
-    </linearGradient>
+
+    <!-- Glossy wet soup specular highlights -->
+    <radialGradient id="wetHighlightA" cx="504" cy="476" r="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.95"/>
+      <stop offset="45%" stop-color="#ffffff" stop-opacity="0.48"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="wetHighlightB" cx="354" cy="596" r="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.88"/>
+      <stop offset="50%" stop-color="#ffffff" stop-opacity="0.30"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="wetHighlightC" cx="556" cy="316" r="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.86"/>
+      <stop offset="55%" stop-color="#ffffff" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
   </defs>
 
-  <!-- Squircle Container -->
+  <!-- Unified Family Squircle Container -->
+  <rect x="64" y="64" width="896" height="896" rx="212" fill="url(#tileBg)"/>
   <g clip-path="url(#tileClip)">
-    <rect x="64" y="64" width="896" height="896" rx="212" fill="url(#tileBg)"/>
-    <circle cx="512" cy="356" r="415" fill="url(#topAura)"/>
+    <rect x="64" y="64" width="896" height="896" fill="url(#topAura)"/>
   </g>
-  <rect x="65" y="65" width="894" height="894" rx="211" fill="none" stroke="url(#tileRim)" stroke-width="2.5"/>
+  <rect x="65.25" y="65.25" width="893.5" height="893.5" rx="210.75"
+        fill="none" stroke="url(#tileRim)" stroke-width="2.5"/>
 
-  <!-- Antigravity soft shadow -->
-  <ellipse cx="512" cy="792" rx="204" ry="20" fill="url(#levitateGlow)"/>
+  <!-- Soft levitation shadow -->
+  <ellipse cx="504" cy="798" rx="276" ry="32" fill="#04060b" fill-opacity="0.72"/>
+  <ellipse cx="504" cy="816" rx="236" ry="22" fill="url(#levitateGlow)"/>
 
-  <!-- Inner wonton pocket -->
-  <path d="M 244 434 C 344 450, 434 504, 512 504 C 590 504, 680 450, 780 434 C 742 586, 636 694, 512 694 C 388 694, 282 586, 244 434 Z"
-        fill="url(#pocketGrad)"/>
-  <path d="M 244 434 C 344 450, 434 504, 512 504 C 590 504, 680 450, 780 434 C 742 586, 636 694, 512 694 C 388 694, 282 586, 244 434 Z"
-        fill="url(#pocketBounce)"/>
+  <!-- 1. Silky Translucent Milky-White Boiled Wonton Body -->
+  <path d="M 282 260
+           C 332 232, 396 258, 446 250
+           C 502 240, 566 248, 622 292
+           C 686 342, 728 424, 756 516
+           C 782 602, 790 666, 744 714
+           C 694 766, 610 762, 536 778
+           C 476 792, 434 812, 392 786
+           C 350 760, 294 748, 250 712
+           C 194 666, 198 602, 224 532
+           C 248 468, 232 414, 240 356
+           C 248 300, 256 274, 282 260 Z"
+        fill="url(#skinBaseGrad)"/>
 
-  <!-- Left wing + diffused crease occlusion + subtle inner rim glint -->
-  <path d="M 192 414 C 190 388, 214 380, 246 392 C 354 432, 456 530, 534 652 C 524 684, 516 706, 512 720 C 334 720, 206 598, 192 414 Z"
-        fill="url(#leftWingGrad)"/>
-  <g clip-path="url(#leftWingClip)">
-    <path d="M 488 574 L 542 724 L 444 724 L 424 584 Z" fill="url(#creaseAO)"/>
-    <path d="M 206 388 C 220 386, 234 389, 246 393 C 354 433, 456 531, 534 653"
-          fill="none" stroke="url(#leftRimGrad)" stroke-width="5"/>
+  <g clip-path="url(#wontonClip)">
+    <!-- Soft ruffled skirt shadow valley separating left trailing veil from center bulb -->
+    <path d="M 224 556
+             C 284 484, 344 410, 424 334
+             C 452 308, 488 286, 526 274
+             L 458 430
+             C 406 502, 344 574, 252 634 Z"
+          fill="url(#skirtWaveShadow)"/>
+
+    <!-- Diffused warm pork/shrimp meat filling glowing softly through thin skin (zero hard border!) -->
+    <ellipse cx="576" cy="436" rx="196" ry="172" fill="url(#meatCoreMain)"/>
+    <ellipse cx="468" cy="536" rx="154" ry="126" fill="url(#meatCoreLower)"/>
+
+    <!-- Soft organic pinch valley on the upper-center of the meat dome -->
+    <ellipse cx="540" cy="436" rx="118" ry="74" transform="rotate(-16 540 436)" fill="url(#pinchValleyAO)"/>
+
+    <!-- Silky gathered upper-left dough ridge curving organically over the meat bulb (filled shape!) -->
+    <path d="M 326 572
+             C 346 492, 396 408, 476 322
+             C 526 268, 588 268, 636 308
+             C 666 334, 678 378, 666 416
+             C 644 374, 608 344, 564 342
+             C 512 340, 470 384, 434 446
+             C 398 506, 368 552, 326 572 Z"
+          fill="url(#upperFoldGrad)"/>
+
+    <!-- Inner organic pinched dough tuck right across the center-right of the meat dome -->
+    <path d="M 468 446
+             C 494 404, 548 398, 588 428
+             C 618 450, 648 434, 660 398
+             C 668 442, 634 484, 586 476
+             C 542 468, 504 456, 468 446 Z"
+          fill="#f4efe7" fill-opacity="0.72"/>
+
+    <!-- Plump milky-white gathered lower skirt cushion wrapping around bottom & right -->
+    <path d="M 244 680
+             C 306 626, 386 646, 478 648
+             C 574 650, 668 616, 728 532
+             C 766 594, 782 668, 742 718
+             C 694 776, 598 766, 520 786
+             C 444 804, 388 800, 324 756
+             C 272 720, 246 704, 244 680 Z"
+          fill="url(#lowerLipGrad)"/>
+
+    <!-- Subtle top veil highlight -->
+    <path d="M 272 276 C 322 258, 378 274, 432 270"
+          fill="none" stroke="#ffffff" stroke-width="7" stroke-linecap="round" stroke-opacity="0.68"/>
+
+    <!-- Crisp glossy wet soup-sheen specular highlights -->
+    <ellipse cx="504" cy="476" rx="52" ry="34" transform="rotate(-24 504 476)" fill="url(#wetHighlightA)"/>
+    <ellipse cx="354" cy="596" rx="46" ry="34" transform="rotate(14 354 596)" fill="url(#wetHighlightB)"/>
+    <ellipse cx="556" cy="316" rx="54" ry="26" transform="rotate(-12 556 316)" fill="url(#wetHighlightC)"/>
   </g>
-
-  <!-- Right overlapping wonton wing + subtle inner rim glint -->
-  <path d="M 832 414 C 818 598, 690 720, 512 720 C 492 678, 480 632, 484 590 C 570 492, 680 426, 778 392 C 810 380, 834 388, 832 414 Z"
-        fill="url(#rightWingGrad)"/>
-  <g clip-path="url(#rightWingClip)">
-    <path d="M 484 590 C 570 492, 680 426, 778 392 C 794 387, 809 385, 820 388"
-          fill="none" stroke="url(#rightRimGrad)" stroke-width="5"/>
-  </g>
-
-  <!-- Gemini floating 4-point star -->
-  <circle cx="512" cy="358" r="196" fill="url(#starHalo)"/>
-  <path d="M 512 222 C 520 306, 564 350, 648 358 C 564 366, 520 410, 512 494 C 504 410, 460 366, 376 358 C 460 350, 504 306, 512 222 Z"
-        fill="url(#starGrad)"/>
 </svg>

@@ -1,59 +1,39 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="164 132 696 696" width="24" height="24">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="194 234 602 582" width="24" height="24">
   <defs>
-    <clipPath id="bmLeftClip">
-      <path d="M 192 414 C 190 388, 214 380, 246 392 C 354 432, 456 530, 534 652 C 524 684, 516 706, 512 720 C 334 720, 206 598, 192 414 Z"/>
+    <clipPath id="wontonClip">
+      <path d="M 282 260 C 332 232, 396 258, 446 250 C 502 240, 566 248, 622 292 C 686 342, 728 424, 756 516 C 782 602, 790 666, 744 714 C 694 766, 610 762, 536 778 C 476 792, 434 812, 392 786 C 350 760, 294 748, 250 712 C 194 666, 198 602, 224 532 C 248 468, 232 414, 240 356 C 248 300, 256 274, 282 260 Z"/>
     </clipPath>
-    <clipPath id="bmRightClip">
-      <path d="M 832 414 C 818 598, 690 720, 512 720 C 492 678, 480 632, 484 590 C 570 492, 680 426, 778 392 C 810 380, 834 388, 832 414 Z"/>
-    </clipPath>
-
-    <linearGradient id="bmPocketGrad" x1="512" y1="432" x2="512" y2="690" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#1e40af"/>
-      <stop offset="100%" stop-color="#3730a3"/>
+    <linearGradient id="skinBaseGrad" x1="220" y1="260" x2="770" y2="770" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#e9ece8"/>
+      <stop offset="28%" stop-color="#f7f7f4"/>
+      <stop offset="68%" stop-color="#eae7df"/>
+      <stop offset="100%" stop-color="#d2ccc0"/>
     </linearGradient>
-
-    <linearGradient id="bmLeftGrad" x1="196" y1="394" x2="520" y2="718" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#60a5fa"/>
-      <stop offset="48%" stop-color="#2563eb"/>
-      <stop offset="100%" stop-color="#184da8"/>
+    <radialGradient id="meatCoreMain" cx="576" cy="436" r="196" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#c48a6b" stop-opacity="0.72"/>
+      <stop offset="38%" stop-color="#cfa085" stop-opacity="0.52"/>
+      <stop offset="70%" stop-color="#e0c2ae" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#e0c2ae" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="upperFoldGrad" x1="360" y1="300" x2="660" y2="520" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.90"/>
+      <stop offset="45%" stop-color="#f3efe7" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#d9cfc0" stop-opacity="0.18"/>
     </linearGradient>
-
-    <linearGradient id="bmCreaseAO" x1="504" y1="654" x2="438" y2="634" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#091330" stop-opacity="0.42"/>
-      <stop offset="50%" stop-color="#091330" stop-opacity="0.14"/>
-      <stop offset="100%" stop-color="#091330" stop-opacity="0"/>
-    </linearGradient>
-
-    <linearGradient id="bmRightGrad" x1="826" y1="394" x2="496" y2="718" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#a8c7fa"/>
-      <stop offset="40%" stop-color="#4f8ef7"/>
-      <stop offset="76%" stop-color="#536df2"/>
-      <stop offset="100%" stop-color="#6c5ce7"/>
-    </linearGradient>
-
-    <linearGradient id="bmStarGrad" x1="422" y1="246" x2="602" y2="470" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#60a5fa"/>
-      <stop offset="52%" stop-color="#2563eb"/>
-      <stop offset="100%" stop-color="#7c3aed"/>
+    <linearGradient id="lowerLipGrad" x1="340" y1="540" x2="740" y2="740" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.92"/>
+      <stop offset="52%" stop-color="#f3f1eb" stop-opacity="0.82"/>
+      <stop offset="100%" stop-color="#d8d2c6" stop-opacity="0.45"/>
     </linearGradient>
   </defs>
 
-  <!-- Inner wonton pocket -->
-  <path d="M 244 434 C 344 450, 434 504, 512 504 C 590 504, 680 450, 780 434 C 742 586, 636 694, 512 694 C 388 694, 282 586, 244 434 Z"
-        fill="url(#bmPocketGrad)"/>
-
-  <!-- Left wing + crease AO -->
-  <path d="M 192 414 C 190 388, 214 380, 246 392 C 354 432, 456 530, 534 652 C 524 684, 516 706, 512 720 C 334 720, 206 598, 192 414 Z"
-        fill="url(#bmLeftGrad)"/>
-  <g clip-path="url(#bmLeftClip)">
-    <path d="M 488 574 L 542 724 L 444 724 L 424 584 Z" fill="url(#bmCreaseAO)"/>
+  <path d="M 282 260 C 332 232, 396 258, 446 250 C 502 240, 566 248, 622 292 C 686 342, 728 424, 756 516 C 782 602, 790 666, 744 714 C 694 766, 610 762, 536 778 C 476 792, 434 812, 392 786 C 350 760, 294 748, 250 712 C 194 666, 198 602, 224 532 C 248 468, 232 414, 240 356 C 248 300, 256 274, 282 260 Z"
+        fill="url(#skinBaseGrad)"/>
+  <g clip-path="url(#wontonClip)">
+    <ellipse cx="576" cy="436" rx="196" ry="172" fill="url(#meatCoreMain)"/>
+    <path d="M 326 572 C 346 492, 396 408, 476 322 C 526 268, 588 268, 636 308 C 666 334, 678 378, 666 416 C 644 374, 608 344, 564 342 C 512 340, 470 384, 434 446 C 398 506, 368 552, 326 572 Z"
+          fill="url(#upperFoldGrad)"/>
+    <path d="M 244 680 C 306 626, 386 646, 478 648 C 574 650, 668 616, 728 532 C 766 594, 782 668, 742 718 C 694 776, 598 766, 520 786 C 444 804, 388 800, 324 756 C 272 720, 246 704, 244 680 Z"
+          fill="url(#lowerLipGrad)"/>
   </g>
-
-  <!-- Right overlapping wing -->
-  <path d="M 832 414 C 818 598, 690 720, 512 720 C 492 678, 480 632, 484 590 C 570 492, 680 426, 778 392 C 810 380, 834 388, 832 414 Z"
-        fill="url(#bmRightGrad)"/>
-
-  <!-- Gemini sparkle star -->
-  <path d="M 512 222 C 520 306, 564 350, 648 358 C 564 366, 520 410, 512 494 C 504 410, 460 366, 376 358 C 460 350, 504 306, 512 222 Z"
-        fill="url(#bmStarGrad)"/>
 </svg>
