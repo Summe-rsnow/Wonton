@@ -1,6 +1,6 @@
-//! Wonton-specific surface widgets (`tier_badge`).
+//! Wonton-specific surface widgets (`tier_badge`, `styled_tab`).
 
-use nsh_base::theme;
+use nsh_base::{tab, theme};
 use nsh_core::prelude::*;
 
 use super::color;
@@ -34,4 +34,29 @@ pub(crate) fn tier_badge(
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(fg),
         )
+}
+
+/// A themed tab button with accessible label and keyboard `focus_visible` ring.
+pub(crate) fn styled_tab(
+    label: &'static str,
+    selected: impl Fn() -> bool + Copy + 'static,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    tab()
+        .selected(selected)
+        .accessibility_label(label)
+        .on_press(move |_: &()| on_press())
+        .focus_visible(bento::ui::focus_ring)
+        .px_3()
+        .h(px(28.0))
+        .items_center()
+        .justify_center()
+        .rounded(theme().radius)
+        .child(text(label).text_xs().text_color(move || {
+            if selected() {
+                theme().foreground
+            } else {
+                theme().muted_foreground
+            }
+        }))
 }

@@ -103,7 +103,11 @@ fn quota_window_segment(
                         .flex_grow(move || remaining().clamp(0.0, 1.0))
                         .bg(move || tone().color())
                         .transition_all()
-                        .duration(240.0),
+                        .duration(if reduce_motion() {
+                            0.0
+                        } else {
+                            bento::ui::MOTION_BASE_MS
+                        }),
                 )
                 .child(
                     view()

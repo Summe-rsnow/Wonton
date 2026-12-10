@@ -2,7 +2,7 @@
 //! Antigravity Classic, IDE, and CLI, defaulting to `--remote-debugging-port=0`
 //! on GUI clients.
 
-use nsh_base::{tab, tabs, theme};
+use nsh_base::{tabs, theme};
 use nsh_core::prelude::*;
 
 use crate::launch::{
@@ -11,7 +11,8 @@ use crate::launch::{
 };
 use crate::store::{self, Tone};
 use crate::ui::{
-    action, action_sm_disabled, modal_dialog, textarea, toggle_switch, ButtonKind, ValueTone,
+    action, action_sm_disabled, modal_dialog, styled_tab, textarea, toggle_switch, ButtonKind,
+    ValueTone,
 };
 
 /// What the dialog reports: the user asked to close it.
@@ -197,22 +198,7 @@ pub(crate) fn LaunchArgsDialog(cx: Scope<LaunchArgsDialogEvent>) -> impl IntoEle
 
 fn tab_row(current: Signal<TargetTab>) -> impl IntoElement {
     let item = move |value: TargetTab, label: &'static str| {
-        let selected = move || current.get() == value;
-        tab()
-            .selected(selected)
-            .on_press(move |_: &()| current.set(value))
-            .px_3()
-            .h(px(28.0))
-            .items_center()
-            .justify_center()
-            .rounded(theme().radius)
-            .child(text(label).text_xs().text_color(move || {
-                if selected() {
-                    theme().foreground
-                } else {
-                    theme().muted_foreground
-                }
-            }))
+        styled_tab(label, move || current.get() == value, move || current.set(value))
     };
     tabs()
         .flex_row()

@@ -13,4 +13,4 @@ pub(crate) use bento::ui::{
     ButtonKind, IconKind, ValueTone,
 };
 pub(crate) use quota::quota_row;
-pub(crate) use surface::tier_badge;
+pub(crate) use surface::{styled_tab, tier_badge};

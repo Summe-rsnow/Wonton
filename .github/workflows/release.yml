@@ -15,12 +15,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Guard against uncommitted [patch] overrides
+        shell: pwsh
+        run: |
+          if (Select-String -Path Cargo.toml -Pattern '^\s*\[patch\.') {
+            throw "Cargo.toml contains an uncommented [patch.*] section; disable local patches before releasing."
+          }
+
       - uses: dtolnay/rust-toolchain@stable
 
       - name: Install nsh
         shell: pwsh
         env:
-          NSH_VERSION: v0.7.2
+          NSH_VERSION: v0.8.0
         run: |
           irm https://nsh.dev/install.ps1 | iex
           "$env:LOCALAPPDATA\nsh\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append

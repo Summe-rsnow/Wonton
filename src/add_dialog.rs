@@ -4,11 +4,14 @@
 //! reports when to close and the screen owns that state. Its fields are
 //! signals of this component, disposed with it when the dialog closes.
 
-use nsh_base::{tab, tabs, theme};
+use nsh_base::{tabs, theme};
 use nsh_core::prelude::*;
 
 use crate::store;
-use crate::ui::{action, action_busy, action_disabled, modal_dialog, textarea, ButtonKind, ValueTone};
+use crate::ui::{
+    action, action_busy, action_disabled, modal_dialog, styled_tab, textarea, ButtonKind,
+    ValueTone,
+};
 
 /// What the dialog reports: the user asked to close it.
 #[derive(Debug, Clone, PartialEq, Event)]
@@ -80,22 +83,7 @@ pub(crate) fn AddDialog(cx: Scope<AddDialogEvent>) -> impl IntoElement {
 
 fn tab_row(current: Signal<Tab>) -> impl IntoElement {
     let item = move |value: Tab, label: &'static str| {
-        let selected = move || current.get() == value;
-        tab()
-            .selected(selected)
-            .on_press(move |_: &()| current.set(value))
-            .px_3()
-            .h(px(28.0))
-            .items_center()
-            .justify_center()
-            .rounded(theme().radius)
-            .child(text(label).text_xs().text_color(move || {
-                if selected() {
-                    theme().foreground
-                } else {
-                    theme().muted_foreground
-                }
-            }))
+        styled_tab(label, move || current.get() == value, move || current.set(value))
     };
     tabs()
         .flex_row()
@@ -147,6 +135,7 @@ fn token_panel(tokens: Signal<String>) -> impl IntoElement {
                 r#"1//0g…   或   [{"refresh_token":"1//0g…"}]"#,
                 move |text: &str| tokens.set(text.to_owned()),
             )
+            .label("手动输入 Refresh Token")
             .select_text_on_focus(true),
         )
         .child(

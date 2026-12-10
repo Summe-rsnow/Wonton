@@ -1,0 +1,405 @@
+//! Storage encryption: CSPRNG AES-256-GCM envelope protected by Windows DPAPI
+//! (`CryptProtectData` / `CryptUnprotectData`) on Windows, or a `0600` user key
+//! file on Unix, with transparent one-time migration from legacy v1 payloads.
+
+use std::sync::OnceLock;
+
+use base64::Engine as _;
+use ring::{
+    aead, hkdf,
+    rand::{SecureRandom, SystemRandom},
+};
+
+pub(super) const STORAGE_KEY: &str = "wonton.state.v1";
+pub(super) const ENCRYPTED_PREFIX_V2: &str = "wonton:enc:v2:";
+const ENCRYPTED_PREFIX_V1: &str = "wonton:enc:v1:";
+const V2_AAD: &[u8] = b"wonton.state.v1:v2";
+#[cfg(windows)]
+const DPAPI_ENTROPY: &[u8] = b"com.xcmm.wonton.storage.v2";
+
+pub(super) struct DecodedStorage {
+    pub(super) json: String,
+    pub(super) needs_migration: bool,
+}
+
+#[cfg(windows)]
+mod dpapi {
+    use std::ptr;
+
+    const CRYPTPROTECT_UI_FORBIDDEN: u32 = 0x1;
+
+    #[repr(C)]
+    struct DataBlob {
+        cb_data: u32,
+        pb_data: *mut u8,
+    }
+
+    #[link(name = "crypt32")]
+    unsafe extern "system" {
+        fn CryptProtectData(
+            p_data_in: *const DataBlob,
+            sz_data_descr: *const u16,
+            p_optional_entropy: *const DataBlob,
+            pv_reserved: *const std::ffi::c_void,
+            p_prompt_struct: *const std::ffi::c_void,
+            dw_flags: u32,
+            p_data_out: *mut DataBlob,
+        ) -> i32;
+
+        fn CryptUnprotectData(
+            p_data_in: *const DataBlob,
+            ppsz_data_descr: *mut *mut u16,
+            p_optional_entropy: *const DataBlob,
+            pv_reserved: *const std::ffi::c_void,
+            p_prompt_struct: *const std::ffi::c_void,
+            dw_flags: u32,
+            p_data_out: *mut DataBlob,
+        ) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn LocalFree(h_mem: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+    }
+
+    pub(super) fn protect(plain: &[u8], entropy: &[u8]) -> Result<Vec<u8>, String> {
+        let mut out_blob = DataBlob {
+            cb_data: 0,
+            pb_data: ptr::null_mut(),
+        };
+        let in_blob = DataBlob {
+            cb_data: u32::try_from(plain.len()).map_err(|_| "DPAPI input too large".to_owned())?,
+            pb_data: plain.as_ptr().cast_mut(),
+        };
+        let entropy_blob = DataBlob {
+            cb_data: u32::try_from(entropy.len())
+                .map_err(|_| "DPAPI entropy too large".to_owned())?,
+            pb_data: entropy.as_ptr().cast_mut(),
+        };
+        let ok = unsafe {
+            CryptProtectData(
+                &in_blob,
+                ptr::null(),
+                &entropy_blob,
+                ptr::null(),
+                ptr::null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out_blob,
+            )
+        };
+        if ok == 0 || out_blob.pb_data.is_null() {
+            return Err(format!(
+                "CryptProtectData 失败：{}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        let bytes =
+            unsafe { std::slice::from_raw_parts(out_blob.pb_data, out_blob.cb_data as usize) }
+                .to_vec();
+        unsafe {
+            LocalFree(out_blob.pb_data.cast());
+        }
+        Ok(bytes)
+    }
+
+    pub(super) fn unprotect(cipher: &[u8], entropy: &[u8]) -> Result<Vec<u8>, String> {
+        let mut out_blob = DataBlob {
+            cb_data: 0,
+            pb_data: ptr::null_mut(),
+        };
+        let in_blob = DataBlob {
+            cb_data: u32::try_from(cipher.len()).map_err(|_| "DPAPI blob too large".to_owned())?,
+            pb_data: cipher.as_ptr().cast_mut(),
+        };
+        let entropy_blob = DataBlob {
+            cb_data: u32::try_from(entropy.len())
+                .map_err(|_| "DPAPI entropy too large".to_owned())?,
+            pb_data: entropy.as_ptr().cast_mut(),
+        };
+        let ok = unsafe {
+            CryptUnprotectData(
+                &in_blob,
+                ptr::null_mut(),
+                &entropy_blob,
+                ptr::null(),
+                ptr::null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out_blob,
+            )
+        };
+        if ok == 0 || out_blob.pb_data.is_null() {
+            return Err(format!(
+                "CryptUnprotectData 失败：{}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        let bytes =
+            unsafe { std::slice::from_raw_parts(out_blob.pb_data, out_blob.cb_data as usize) }
+                .to_vec();
+        unsafe {
+            LocalFree(out_blob.pb_data.cast());
+        }
+        Ok(bytes)
+    }
+}
+
+struct SessionCipher {
+    key: aead::LessSafeKey,
+    wrapped_dek: Vec<u8>,
+}
+
+#[cfg(windows)]
+fn session_cipher() -> Option<&'static SessionCipher> {
+    static CIPHER: OnceLock<Option<SessionCipher>> = OnceLock::new();
+    CIPHER
+        .get_or_init(|| {
+            let rng = SystemRandom::new();
+            let mut key_bytes = [0u8; 32];
+            rng.fill(&mut key_bytes).ok()?;
+            let wrapped_dek = match dpapi::protect(&key_bytes, DPAPI_ENTROPY) {
+                Ok(blob) => blob,
+                Err(err) => {
+                    log::error!("DPAPI 加密主密钥失败：{err}");
+                    key_bytes.fill(0);
+                    return None;
+                }
+            };
+            let unbound = aead::UnboundKey::new(&aead::AES_256_GCM, &key_bytes).ok();
+            key_bytes.fill(0);
+            let key = aead::LessSafeKey::new(unbound?);
+            Some(SessionCipher { key, wrapped_dek })
+        })
+        .as_ref()
+}
+
+#[cfg(not(windows))]
+fn non_windows_key_path() -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "macos")]
+    let base = std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .map(|h| h.join("Library").join("Application Support"));
+    #[cfg(not(target_os = "macos"))]
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(std::path::PathBuf::from)
+                .map(|h| h.join(".local").join("share"))
+        });
+    base.map(|dir| dir.join("com.xcmm.wonton").join("master.key"))
+}
+
+#[cfg(not(windows))]
+fn load_or_create_non_windows_key() -> Option<[u8; 32]> {
+    if let Some(path) = non_windows_key_path() {
+        if let Ok(bytes) = std::fs::read(&path)
+            && bytes.len() == 32
+        {
+            let mut out = [0u8; 32];
+            out.copy_from_slice(&bytes);
+            return Some(out);
+        }
+        if let Some(parent) = path.parent()
+            && std::fs::create_dir_all(parent).is_ok()
+        {
+            let mut generated = [0u8; 32];
+            if SystemRandom::new().fill(&mut generated).is_ok() {
+                #[cfg(unix)]
+                {
+                    use std::io::Write;
+                    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+                    let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+                    if let Ok(mut file) = std::fs::OpenOptions::new()
+                        .write(true)
+                        .create(true)
+                        .truncate(true)
+                        .mode(0o600)
+                        .open(&path)
+                        && file.write_all(&generated).is_ok()
+                    {
+                        let _ =
+                            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+                        return Some(generated);
+                    }
+                }
+                #[cfg(not(unix))]
+                if std::fs::write(&path, generated).is_ok() {
+                    return Some(generated);
+                }
+            }
+        }
+    }
+    let mut ephemeral = [0u8; 32];
+    SystemRandom::new().fill(&mut ephemeral).ok()?;
+    Some(ephemeral)
+}
+
+#[cfg(not(windows))]
+fn session_cipher() -> Option<&'static SessionCipher> {
+    static CIPHER: OnceLock<Option<SessionCipher>> = OnceLock::new();
+    CIPHER
+        .get_or_init(|| {
+            let mut key_bytes = load_or_create_non_windows_key()?;
+            let unbound = aead::UnboundKey::new(&aead::AES_256_GCM, &key_bytes).ok();
+            key_bytes.fill(0);
+            let key = aead::LessSafeKey::new(unbound?);
+            Some(SessionCipher {
+                key,
+                wrapped_dek: Vec::new(),
+            })
+        })
+        .as_ref()
+}
+
+fn legacy_v1_key() -> Option<&'static aead::LessSafeKey> {
+    static KEY: OnceLock<Option<aead::LessSafeKey>> = OnceLock::new();
+    KEY.get_or_init(|| {
+        let salt = hkdf::Salt::new(hkdf::HKDF_SHA256, b"com.xcmm.wonton.storage.salt.v1");
+        let prk = salt.extract(b"wonton.local.storage.master.v1");
+        let info = [STORAGE_KEY.as_bytes()];
+        let okm = prk.expand(&info, &aead::AES_256_GCM).ok()?;
+        let mut key_bytes = [0u8; 32];
+        okm.fill(&mut key_bytes).ok()?;
+        let unbound = aead::UnboundKey::new(&aead::AES_256_GCM, &key_bytes).ok()?;
+        key_bytes.fill(0);
+        Some(aead::LessSafeKey::new(unbound))
+    })
+    .as_ref()
+}
+
+/// Encrypts serialized state with AES-256-GCM using a DPAPI-protected random DEK (v2).
+pub(super) fn encode_storage(json: &str) -> Option<String> {
+    let cipher = session_cipher()?;
+    let wrapped_len = u16::try_from(cipher.wrapped_dek.len()).ok()?;
+    let rng = SystemRandom::new();
+    let mut nonce_bytes = [0u8; aead::NONCE_LEN];
+    rng.fill(&mut nonce_bytes).ok()?;
+    let nonce = aead::Nonce::assume_unique_for_key(nonce_bytes);
+
+    let header_len = 2 + cipher.wrapped_dek.len() + aead::NONCE_LEN;
+    let mut buf = Vec::with_capacity(header_len + json.len() + aead::AES_256_GCM.tag_len());
+    buf.extend_from_slice(&wrapped_len.to_be_bytes());
+    buf.extend_from_slice(&cipher.wrapped_dek);
+    buf.extend_from_slice(&nonce_bytes);
+    buf.extend_from_slice(json.as_bytes());
+    let tag = cipher
+        .key
+        .seal_in_place_separate_tag(nonce, aead::Aad::from(V2_AAD), &mut buf[header_len..])
+        .ok()?;
+    buf.extend_from_slice(tag.as_ref());
+
+    let encoded = base64::engine::general_purpose::STANDARD.encode(buf);
+    Some(format!("{ENCRYPTED_PREFIX_V2}{encoded}"))
+}
+
+#[cfg(test)]
+pub(super) fn encode_legacy_v1_for_test(json: &str) -> Option<String> {
+    let key = legacy_v1_key()?;
+    let rng = SystemRandom::new();
+    let mut nonce_bytes = [0u8; aead::NONCE_LEN];
+    rng.fill(&mut nonce_bytes).ok()?;
+    let nonce = aead::Nonce::assume_unique_for_key(nonce_bytes);
+
+    let mut buf = Vec::with_capacity(aead::NONCE_LEN + json.len() + aead::AES_256_GCM.tag_len());
+    buf.extend_from_slice(&nonce_bytes);
+    buf.extend_from_slice(json.as_bytes());
+    let tag = key
+        .seal_in_place_separate_tag(
+            nonce,
+            aead::Aad::from(STORAGE_KEY.as_bytes()),
+            &mut buf[aead::NONCE_LEN..],
+        )
+        .ok()?;
+    buf.extend_from_slice(tag.as_ref());
+    let encoded = base64::engine::general_purpose::STANDARD.encode(buf);
+    Some(format!("{ENCRYPTED_PREFIX_V1}{encoded}"))
+}
+
+fn decode_v2(encoded: &str) -> Option<String> {
+    let mut payload = base64::engine::general_purpose::STANDARD
+        .decode(encoded.trim())
+        .ok()?;
+    if payload.len() < 2 + aead::NONCE_LEN + aead::AES_256_GCM.tag_len() {
+        return None;
+    }
+    let wrapped_len = u16::from_be_bytes([payload[0], payload[1]]) as usize;
+    let dek_end = 2usize.checked_add(wrapped_len)?;
+    if payload.len() < dek_end + aead::NONCE_LEN + aead::AES_256_GCM.tag_len() {
+        return None;
+    }
+
+    #[cfg(windows)]
+    let local_key = {
+        if wrapped_len == 0 {
+            return None;
+        }
+        let mut dek_bytes = dpapi::unprotect(&payload[2..dek_end], DPAPI_ENTROPY).ok()?;
+        if dek_bytes.len() != 32 {
+            dek_bytes.fill(0);
+            return None;
+        }
+        let unbound = aead::UnboundKey::new(&aead::AES_256_GCM, &dek_bytes).ok();
+        dek_bytes.fill(0);
+        aead::LessSafeKey::new(unbound?)
+    };
+
+    #[cfg(not(windows))]
+    let key_ref = {
+        if wrapped_len != 0 {
+            return None;
+        }
+        &session_cipher()?.key
+    };
+    #[cfg(windows)]
+    let key_ref = &local_key;
+
+    let body = &mut payload[dek_end..];
+    let (nonce_bytes, cipher_and_tag) = body.split_at_mut(aead::NONCE_LEN);
+    let nonce = aead::Nonce::try_assume_unique_for_key(nonce_bytes).ok()?;
+    let plain = key_ref
+        .open_in_place(nonce, aead::Aad::from(V2_AAD), cipher_and_tag)
+        .ok()?;
+    String::from_utf8(plain.to_vec()).ok()
+}
+
+fn decode_v1(encoded: &str) -> Option<String> {
+    let mut payload = base64::engine::general_purpose::STANDARD
+        .decode(encoded.trim())
+        .ok()?;
+    if payload.len() < aead::NONCE_LEN + aead::AES_256_GCM.tag_len() {
+        return None;
+    }
+    let key = legacy_v1_key()?;
+    let (nonce_bytes, cipher_and_tag) = payload.split_at_mut(aead::NONCE_LEN);
+    let nonce = aead::Nonce::try_assume_unique_for_key(nonce_bytes).ok()?;
+    let plain = key
+        .open_in_place(
+            nonce,
+            aead::Aad::from(STORAGE_KEY.as_bytes()),
+            cipher_and_tag,
+        )
+        .ok()?;
+    String::from_utf8(plain.to_vec()).ok()
+}
+
+/// Decrypts v2 DPAPI-protected AES-256-GCM state or legacy v1 state (flagging migration).
+pub(super) fn decode_storage_with_migration(raw: &str) -> Option<DecodedStorage> {
+    if let Some(encoded) = raw.strip_prefix(ENCRYPTED_PREFIX_V2) {
+        return decode_v2(encoded).map(|json| DecodedStorage {
+            json,
+            needs_migration: false,
+        });
+    }
+    if let Some(encoded) = raw.strip_prefix(ENCRYPTED_PREFIX_V1) {
+        return decode_v1(encoded).map(|json| DecodedStorage {
+            json,
+            needs_migration: true,
+        });
+    }
+    None
+}
+
+#[cfg(test)]
+pub(super) fn decode_storage(raw: &str) -> Option<String> {
+    decode_storage_with_migration(raw).map(|decoded| decoded.json)
+}

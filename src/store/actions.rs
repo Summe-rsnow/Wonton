@@ -14,15 +14,18 @@ use bento::shell::WindowProgressState;
 use nsh_core::file_dialog::{FileFilter, OpenDialog, SaveDialog};
 use nsh_core::prelude::*;
 use nsh_core::time::unix_ms;
+use ring::rand::{SecureRandom, SystemRandom};
 
-use super::{
+use super::quota::{access_token, refresh_account, set_token};
+use super::state::{
     account_by_id, account_count, account_ids, busy, clear_notice, clear_selection,
-    clear_taskbar_progress, export_items, insert_account, launch_args, mark_last_used_account,
-    proxy, proxy_testing, refresh_account, selected_account_ids, set_busy, set_import_progress,
-    set_notice, set_proxy_testing, set_switching_account_id, set_taskbar_progress, set_token,
-    set_update_status, switching_account_id, update_checking, ImportProgress, Tone, UpdateStatus,
+    clear_taskbar_progress, export_items, insert_account, is_account_refreshing, launch_args,
+    mark_last_used_account, proxy, proxy_testing, selected_account_ids, set_account_refreshing,
+    set_busy, set_import_progress, set_notice, set_proxy_testing, set_switching_account_id,
+    set_taskbar_progress, set_update_status, switching_account_id, update_checking,
+    ImportProgress, Tone,
 };
-use crate::google::{self, ImportEntry};
+use crate::google::{self, ImportEntry, OAuthCallback};
 use crate::launch;
 
 /// Runs `items` through up to `max_concurrency` staggered async workers,
@@ -148,7 +151,7 @@ fn update_batch_taskbar_progress(completed: usize, total: usize) {
 fn refresh_ids(ids: Vec<u32>, is_selection: bool) {
     let count = ids.len();
     for &id in &ids {
-        super::set_account_refreshing(id, true);
+        set_account_refreshing(id, true);
     }
     set_busy(true);
     run_concurrent_queue(
@@ -223,6 +226,21 @@ pub(crate) fn add_tokens(text: String) {
     });
 }
 
+fn generate_oauth_state() -> Result<String, String> {
+    let rng = SystemRandom::new();
+    let mut bytes = [0u8; 24];
+    rng.fill(&mut bytes)
+        .map_err(|_| "无法生成随机 state".to_owned())?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn escape_html(raw: &str) -> String {
+    raw.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
 /// Opens the browser, waits for Google's redirect on a loopback port, and
 /// adds the account it belongs to.
 pub(crate) fn add_account_by_oauth() {
@@ -249,7 +267,7 @@ async fn login() -> Result<(String, u32), String> {
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("无法监听本地端口：{e}"))?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let redirect_uri = format!("http://127.0.0.1:{port}/oauth-callback");
-    let state = format!("{:x}{:x}", unix_ms() as u64, std::process::id());
+    let state = generate_oauth_state()?;
     let url = google::auth_url(&redirect_uri, &state);
     let _ = open_url(url).await;
 
@@ -284,27 +302,38 @@ fn wait_for_code(listener: TcpListener, expected_state: &str) -> Result<String, 
                 let request = String::from_utf8_lossy(&buffer[..read]).to_string();
                 let line = request.lines().next().unwrap_or("").to_owned();
                 let page = |message: &str| {
+                    let safe = escape_html(message);
                     format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\
                          Connection: close\r\n\r\n<!doctype html><meta charset=\"utf-8\">\
-                         <body style=\"font-family:system-ui;padding:40px\"><p>{message}</p>\
+                         <body style=\"font-family:system-ui;padding:40px\"><p>{safe}</p>\
                          <p>可以关闭此页面。</p></body>"
                     )
                 };
-                let Some((code, state)) = google::callback_query(&line) else {
+                let Some(callback) = google::callback_query(&line) else {
                     let _ = stream.write_all(page("已忽略这次请求。").as_bytes());
                     continue;
                 };
-                if state.as_deref() != Some(expected_state) {
+                let cb_state = match &callback {
+                    OAuthCallback::Code { state, .. } | OAuthCallback::Error { state, .. } => {
+                        state.as_deref()
+                    }
+                };
+                if cb_state != Some(expected_state) {
                     let _ = stream.write_all(page("state 不匹配，已拒绝。").as_bytes());
                     return Err("state 不匹配".to_owned());
                 }
-                let Some(code) = code else {
-                    let _ = stream.write_all(page("授权被取消。").as_bytes());
-                    return Err("授权被取消".to_owned());
-                };
-                let _ = stream.write_all(page("授权成功。").as_bytes());
-                return Ok(code);
+                match callback {
+                    OAuthCallback::Code { code, .. } => {
+                        let _ = stream.write_all(page("授权成功。").as_bytes());
+                        return Ok(code);
+                    }
+                    OAuthCallback::Error { error, .. } => {
+                        let msg = format!("授权被拒绝：{error}");
+                        let _ = stream.write_all(page(&msg).as_bytes());
+                        return Err(msg);
+                    }
+                }
             }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                 std::thread::sleep(Duration::from_millis(200));
@@ -379,16 +408,38 @@ pub(crate) fn test_proxy_action(config: launch::ProxyConfig) {
 /// with its configured custom launch arguments, without switching credentials.
 pub(crate) fn launch_target_app(target: launch::LaunchTarget) {
     clear_notice();
-    let proxy = proxy();
-    let args_cfg = launch_args();
-    match launch::launch_target(target, &proxy, &args_cfg) {
-        Ok(pid) if proxy.enabled => set_notice(
-            format!("已启动 {}（pid {pid}），代理 {}", target.label(), proxy.url()),
-            Tone::Ok,
-        ),
-        Ok(pid) => set_notice(format!("已启动 {}（pid {pid}），直连", target.label()), Tone::Ok),
-        Err(error) => set_notice(error, Tone::Bad),
+    let proxy_cfg = proxy();
+    if let Err(error) = proxy_cfg.validate() {
+        set_notice(error, Tone::Bad);
+        return;
     }
+    let args_cfg = launch_args();
+    if let Err(error) = args_cfg.validate_target(target) {
+        set_notice(error, Tone::Bad);
+        return;
+    }
+    spawn(async move {
+        let proxy_for_blocking = proxy_cfg.clone();
+        let result = blocking(move || launch::launch_target(target, &proxy_for_blocking, &args_cfg))
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|res| res);
+        match result {
+            Ok(pid) if proxy_cfg.enabled => set_notice(
+                format!(
+                    "已启动 {}（pid {pid}），代理 {}",
+                    target.label(),
+                    proxy_cfg.url()
+                ),
+                Tone::Ok,
+            ),
+            Ok(pid) => set_notice(
+                format!("已启动 {}（pid {pid}），直连", target.label()),
+                Tone::Ok,
+            ),
+            Err(error) => set_notice(error, Tone::Bad),
+        }
+    });
 }
 
 /// Refreshes credentials if needed, injects them for `target`, and launches it behind the proxy.
@@ -415,7 +466,7 @@ pub(crate) fn launch_account_target(id: u32, target: launch::LaunchTarget) {
         Tone::Info,
     );
     spawn(async move {
-        let access = match super::access_token(&account).await {
+        let access = match access_token(&account).await {
             Ok(token) => token,
             Err(error) => {
                 set_switching_account_id(None);
@@ -453,7 +504,11 @@ pub(crate) fn launch_account_target(id: u32, target: launch::LaunchTarget) {
                     "直连".to_owned()
                 };
                 set_notice(
-                    format!("已切换 {} 并启动 {}（pid {pid}），{route}", account.email, target.label()),
+                    format!(
+                        "已切换 {} 并启动 {}（pid {pid}），{route}",
+                        account.email,
+                        target.label()
+                    ),
                     Tone::Ok,
                 );
             }
@@ -475,27 +530,25 @@ pub(crate) fn launch_account_target(id: u32, target: launch::LaunchTarget) {
 
 /// Refreshes one account now, from its own row.
 pub(crate) fn refresh_account_now(id: u32) {
-    if super::is_account_refreshing(id) {
+    if is_account_refreshing(id) {
         return;
     }
-    super::set_account_refreshing(id, true);
+    set_account_refreshing(id, true);
     spawn(async move {
-        super::refresh_account(id).await;
+        refresh_account(id).await;
     });
 }
 
 /// Checks GitHub Releases for a newer version of Wonton.
 pub(crate) fn check_for_updates_action() {
-    if update_checking() {
-        return;
-    }
-    set_update_status(UpdateStatus::Checking);
-    spawn(async move {
-        let proxy_cfg = proxy();
-        let proxy_url = proxy_cfg.enabled.then(|| proxy_cfg.url());
-        let result = bento::updater::check_latest_release(crate::APP_META, proxy_url).await;
-        set_update_status(UpdateStatus::from(result));
-    });
+    let proxy_cfg = proxy();
+    let proxy_url = proxy_cfg.enabled.then(|| proxy_cfg.url());
+    bento::updater::run_update_check(
+        crate::APP_META,
+        proxy_url,
+        update_checking,
+        set_update_status,
+    );
 }
 
 /// Exports either a single account, selected accounts, or all accounts as JSON.
