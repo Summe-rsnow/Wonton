@@ -22,6 +22,12 @@ jobs:
             throw "Cargo.toml contains an uncommented [patch.*] section; disable local patches before committing."
           }
 
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libgtk-4-dev libglib2.0-dev librsvg2-dev
+
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
