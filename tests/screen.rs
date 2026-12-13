@@ -286,9 +286,13 @@ fn normal_vs_silent_startup_hides_until_reopen_and_initializes_proxy_and_account
     config.storage = Some(MemoryStorage::new([entry]));
 
     let mut app = Headless::start(config).unwrap();
-    app.idle(Duration::from_millis(50)).unwrap();
+    app.first_render().unwrap();
+    let silent_state = app
+        .window_state("main")
+        .unwrap()
+        .expect("main window should exist after first render");
     assert!(
-        app.window_state("main").unwrap().is_some_and(|s| !s.visible),
+        !silent_state.visible,
         "silent startup must keep main window hidden"
     );
     assert!(
