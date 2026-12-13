@@ -1,18 +1,20 @@
 //! Compact HTTP proxy configuration and global account/client action toolbar.
 
-use nsh_base::theme;
+use bento::motion::{effective_duration_for, MotionToken};
 use nsh_core::prelude::*;
 
 use crate::launch::{LaunchTarget, ProxyConfig};
 use crate::store::{self, Tone};
 use crate::ui::{
-    icon_action, icon_action_spinning_with_tip, icon_action_with_tip, icons, text_field,
-    toggle_switch, toolbar_separator, IconKind,
+    border_color, icon_action, icon_action_spinning_with_tip, icon_action_with_tip, icons,
+    surface_color, text_color_role, text_field, toggle_switch, toolbar_separator, BorderRole,
+    IconKind, SurfaceRole, TextRole,
 };
 
 pub(super) fn proxy_bar(
     host: Signal<String>,
     port: Signal<String>,
+    host_input_ref: ElementRef,
     add_dialog_open: Signal<bool>,
     launch_args_dialog_open: Signal<bool>,
     pending_delete: Signal<Option<Vec<u32>>>,
@@ -44,7 +46,8 @@ pub(super) fn proxy_bar(
         .px_4()
         .py_2()
         .border_b_1()
-        .border_color(move || theme().border)
+        .border_color(move || border_color(BorderRole::Subtle))
+        .bg(move || surface_color(SurfaceRole::Base))
         .child(toggle_switch(
             move || store::proxy().enabled,
             "启用 HTTP 代理",
@@ -57,8 +60,11 @@ pub(super) fn proxy_bar(
                 .items_center()
                 .gap(px(6.0))
                 .opacity(move || if store::proxy().enabled { 1.0_f32 } else { 0.45_f32 })
+                .transition_opacity()
+                .duration(move || effective_duration_for(MotionToken::Hover))
                 .child(
                     text_field(host, "127.0.0.1", move |text: &str| host.set(text.to_owned()))
+                        .element_ref(&host_input_ref)
                         .select_text_on_focus(true)
                         .label("主机地址")
                         .w(px(136.0)),
@@ -66,7 +72,7 @@ pub(super) fn proxy_bar(
                 .child(
                     text(":")
                         .text_xs()
-                        .text_color(move || theme().muted_foreground),
+                        .text_color(move || text_color_role(TextRole::Secondary)),
                 )
                 .child(
                     text_field(port, "7890", move |text: &str| port.set(text.to_owned()))

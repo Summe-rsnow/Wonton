@@ -6,7 +6,7 @@
 
 **专为 Antigravity 打造的进程级独立代理与多账号额度管理工具**
 
-基于 **Rust + [NSH](https://github.com/longbridge/nsh) + [Bento](https://github.com/Summe-rsnow/Bento)** 构建，纯原生渲染，无 JavaScript 运行时开销。
+基于 **Rust + [NSH](https://github.com/longbridge/nsh) `0.9.0` + [Bento](https://github.com/Summe-rsnow/Bento) `v2.0.0`** 构建，纯原生渲染，无 JavaScript 运行时开销。
 
 <p>
   <a href="https://github.com/Summe-rsnow/Wonton/releases"><img src="https://img.shields.io/github/v/release/Summe-rsnow/Wonton?style=flat-square&label=Release&color=1a73e8" alt="Latest Release" /></a>
@@ -56,7 +56,7 @@
 - **多账号额度监控**：实时展示订阅等级与各模型池的 5 小时 / 周剩余额度与重置倒计时，支持拖拽排序与「上次使用」高亮标记。
 - **灵活导入导出**：支持 Google OAuth 网页授权、手动 Token / JSON 批量导入、Windows 本机 `state.vscdb` 一键提取，以及选中项局部刷新、导出与批量删除。
 - **多端切换启动**：支持为经典版 / IDE / CLI 独立配置附加启动参数，一键刷新凭证并切换账号启动客户端。
-- **原生桌面体验**：浅色 / 深色 / 跟随系统主题、静默开机自启、系统托盘常驻、窗口位置记忆与 GitHub Releases 更新检测。
+- **原生桌面体验**：浅色 / 深色 / 跟随系统主题、静默开机自启、系统托盘常驻、窗口位置记忆、搜索筛选（`Ctrl+F`）、应用设置与自定义快捷键（`Ctrl+,`）及 GitHub Releases 更新检测。
 
 ---
 

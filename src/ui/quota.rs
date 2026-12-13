@@ -1,9 +1,11 @@
 //! One quota pool on a single horizontal row (`5H` and `周` side by side, or `周` only for Argon / Free).
+//! Uses fixed-width `.tabular_nums()` numeric slots so live quota updates never resize cards.
 
-use nsh_base::theme;
+use bento::motion::{effective_duration_for, MotionToken};
+use bento::ui::{surface_color, text_color_role, SurfaceRole, TextRole, ValueTone};
+use nsh_base::progress;
 use nsh_core::prelude::*;
 
-use super::ValueTone;
 use crate::format;
 use crate::google::ModelQuota;
 
@@ -26,14 +28,16 @@ pub(crate) fn quota_row(
         .child(
             text(move || SharedString::from(model().name))
                 .w(px(126.0))
+                .flex_shrink_0()
                 .number_of_lines(1)
                 .text_xs()
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(move || theme().foreground),
+                .text_color(move || text_color_role(TextRole::Primary)),
         )
         .child(
             view()
                 .flex_1()
+                .min_w(px(0.0))
                 .flex_row()
                 .items_center()
                 .gap_3()
@@ -80,44 +84,44 @@ fn quota_window_segment(
     };
     view()
         .flex_1()
+        .min_w(px(0.0))
         .flex_row()
         .items_center()
         .gap_2()
         .child(
             text(window_label)
                 .w(px(18.0))
+                .flex_shrink_0()
                 .text_xs()
-                .text_color(move || theme().muted_foreground),
+                .text_color(move || text_color_role(TextRole::Secondary)),
         )
         .child(
-            view()
+            progress()
+                .value(move || remaining().clamp(0.0, 1.0) * 100.0)
+                .accessibility_label(window_label)
                 .flex_1()
-                .h(px(5.0))
-                .flex_row()
-                .rounded_full()
-                .overflow_hidden()
-                .bg(move || theme().muted)
-                .child(
-                    view()
+                .min_w(px(36.0))
+                .track_style(|s| {
+                    s.w_full()
                         .h(px(5.0))
-                        .flex_grow(move || remaining().clamp(0.0, 1.0))
+                        .rounded_full()
+                        .overflow_hidden()
+                        .bg(move || surface_color(SurfaceRole::Inset))
+                })
+                .indicator_style(move |s| {
+                    s.h_full()
+                        .rounded_full()
                         .bg(move || tone().color())
                         .transition_all()
-                        .duration(if reduce_motion() {
-                            0.0
-                        } else {
-                            bento::ui::MOTION_BASE_MS
-                        }),
-                )
-                .child(
-                    view()
-                        .h(px(5.0))
-                        .flex_grow(move || 1.0 - remaining().clamp(0.0, 1.0)),
-                ),
+                        .ease_out()
+                        .duration(move || effective_duration_for(MotionToken::Hover))
+                }),
         )
         .child(
             text(move || format!("{}%", percentage()))
-                .w(px(36.0))
+                .w(px(38.0))
+                .flex_shrink_0()
+                .text_right()
                 .text_xs()
                 .font_weight(FontWeight::MEDIUM)
                 .tabular_nums()
@@ -126,8 +130,11 @@ fn quota_window_segment(
         .child(
             text(reset_text)
                 .w(px(74.0))
+                .flex_shrink_0()
+                .text_right()
                 .text_xs()
+                .tabular_nums()
                 .number_of_lines(1)
-                .text_color(move || theme().muted_foreground),
+                .text_color(move || text_color_role(TextRole::Secondary)),
         )
 }

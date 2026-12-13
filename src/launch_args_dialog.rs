@@ -2,7 +2,6 @@
 //! Antigravity Classic, IDE, and CLI, defaulting to `--remote-debugging-port=0`
 //! on GUI clients.
 
-use nsh_base::{tabs, theme};
 use nsh_core::prelude::*;
 
 use crate::launch::{
@@ -11,8 +10,8 @@ use crate::launch::{
 };
 use crate::store::{self, Tone};
 use crate::ui::{
-    action, action_sm_disabled, modal_dialog, styled_tab, textarea, toggle_switch, ButtonKind,
-    ValueTone,
+    action, action_sm_disabled, modal_dialog, section_header, styled_tab, tab_group,
+    text_color_role, textarea, toggle_switch, ButtonKind, TextRole, ValueTone,
 };
 
 /// What the dialog reports: the user asked to close it.
@@ -124,16 +123,11 @@ pub(crate) fn LaunchArgsDialog(cx: Scope<LaunchArgsDialogEvent>) -> impl IntoEle
             .child(
                 view()
                     .gap_1()
-                    .child(
-                        text("启动参数设置")
-                            .text_base()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(move || theme().foreground),
-                    )
+                    .child(section_header("启动参数设置"))
                     .child(
                         text("可分别为经典版、IDE 与 CLI 配置附加启动参数；空格或换行分隔，含空格路径请用双引号包裹。")
                             .text_xs()
-                            .text_color(move || theme().muted_foreground),
+                            .text_color(move || text_color_role(TextRole::Secondary)),
                     ),
             )
             .child(tab_row(tab_now))
@@ -200,19 +194,7 @@ fn tab_row(current: Signal<TargetTab>) -> impl IntoElement {
     let item = move |value: TargetTab, label: &'static str| {
         styled_tab(label, move || current.get() == value, move || current.set(value))
     };
-    tabs()
-        .flex_row()
-        .self_start()
-        .gap_1()
-        .p_1()
-        .rounded(theme().radius)
-        .bg(move || theme().muted)
-        .indicator_style(|s| {
-            s.top_1()
-                .bottom_1()
-                .rounded(theme().radius)
-                .bg(move || theme().background)
-        })
+    tab_group("客户端启动目标")
         .child(item(TargetTab::Classic, "经典版"))
         .child(item(TargetTab::Ide, "IDE"))
         .child(item(TargetTab::Cli, "CLI (agy)"))
@@ -299,11 +281,12 @@ fn target_panel(
                     }
                 })
                 .text_xs()
+                .tabular_nums()
                 .text_color(move || {
                     if validation_error.get().is_some() || parse_launch_args(&args.get()).is_err() {
                         ValueTone::Bad.color()
                     } else {
-                        theme().muted_foreground
+                        text_color_role(TextRole::Secondary)
                     }
                 }),
             ),

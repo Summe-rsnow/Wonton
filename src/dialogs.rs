@@ -1,11 +1,13 @@
 //! Wonton-specific modal dialogs: delete confirmation and batch import progress.
 //! Window-close confirmation and the About dialog are provided by `bento`.
 
-use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use crate::store;
-use crate::ui::{confirm_dialog, progress_bar, progress_modal_dialog, ButtonKind};
+use crate::ui::{
+    confirm_dialog, progress_bar, progress_modal_dialog, section_header, text_color_role,
+    ButtonKind, TextRole,
+};
 
 pub(crate) fn confirm_delete_dialog(pending_delete: Signal<Option<Vec<u32>>>) -> impl IntoElement {
     let title = move || {
@@ -93,17 +95,12 @@ pub(crate) fn import_progress_dialog() -> impl IntoElement {
             .child(
                 view()
                     .gap_1()
-                    .child(
-                        text("正在导入账号")
-                            .text_base()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(move || theme().foreground),
-                    )
+                    .child(section_header("正在导入账号"))
                     .child(
                         text(current_email)
                             .text_xs()
                             .number_of_lines(1)
-                            .text_color(move || theme().muted_foreground),
+                            .text_color(move || text_color_role(TextRole::Secondary)),
                     ),
             )
             .child(progress_bar(percent, "账号导入进度"))
@@ -116,13 +113,13 @@ pub(crate) fn import_progress_dialog() -> impl IntoElement {
                         text(summary)
                             .text_xs()
                             .tabular_nums()
-                            .text_color(move || theme().foreground),
+                            .text_color(move || text_color_role(TextRole::Primary)),
                     )
                     .child(
                         text(detail)
                             .text_xs()
                             .tabular_nums()
-                            .text_color(move || theme().muted_foreground),
+                            .text_color(move || text_color_role(TextRole::Secondary)),
                     ),
             ),
     )

@@ -5,9 +5,9 @@
 use std::time::Duration;
 
 use nsh_core::platform::{Idiom, Os};
-use nsh_core::prelude::{px, size};
+use nsh_core::prelude::{point, px, size};
 use nsh_engine::{EngineConfig, Root};
-use nsh_testing::{Headless, MemoryStorage};
+use nsh_testing::{DragOptions, Headless, MemoryStorage};
 
 const GONE: Duration = Duration::from_secs(5);
 
@@ -308,4 +308,321 @@ fn normal_vs_silent_startup_hides_until_reopen_and_initializes_proxy_and_account
     assert!(app.screen().matches("role:switch[启用 HTTP 代理]").unwrap());
     app.press("role:button[保存]").unwrap();
     app.wait_for("代理已保存").unwrap();
+}
+
+#[test]
+fn drag_during_live_refresh_cancel_drop_reorder_and_fixed_quota_widths() {
+    let entry = nsh_app_wonton::seed_storage_entry_with_last_used_for_test(
+        &[
+            ("alpha@wonton.test", "Ultra"),
+            ("beta@wonton.test", "Pro"),
+            ("gamma@wonton.test", "Free"),
+        ],
+        Some("beta@wonton.test"),
+    );
+
+    let mut config = EngineConfig::new(Root::of::<nsh_app_wonton::M4HarnessApp>());
+    config.viewport = size(px(860.0), px(640.0));
+    config.environment.os = Os::Windows;
+    config.environment.idiom = Idiom::Desktop;
+    config.storage = Some(MemoryStorage::new([entry]));
+    let mut app = Headless::start(config).unwrap();
+
+    app.wait_for("alpha@wonton.test").unwrap();
+    app.wait_for("beta@wonton.test").unwrap();
+    app.wait_for("gamma@wonton.test").unwrap();
+    app.wait_for("90%").unwrap();
+
+    let y_of = |app: &mut Headless, selector: &str| -> f32 {
+        let layout = app.screen().layout_nodes();
+        let id = app.screen().id(selector).unwrap();
+        layout
+            .iter()
+            .find(|n| n.id == id)
+            .map(|n| n.bounds.origin.y.0)
+            .unwrap()
+    };
+    let width_of = |app: &mut Headless, selector: &str| -> f32 {
+        let layout = app.screen().layout_nodes();
+        let id = app.screen().id(selector).unwrap();
+        layout
+            .iter()
+            .find(|n| n.id == id)
+            .map(|n| n.bounds.size.width.0)
+            .unwrap()
+    };
+
+    let y_alpha_init = y_of(&mut app, "text:alpha@wonton.test");
+    let y_beta_init = y_of(&mut app, "text:beta@wonton.test");
+    let y_gamma_init = y_of(&mut app, "text:gamma@wonton.test");
+    assert!(y_alpha_init < y_beta_init && y_beta_init < y_gamma_init);
+
+    // Record numeric slot and card widths before live quota updates.
+    let pct_width_before = width_of(&mut app, "text:90% >> nth=0");
+    let beta_email_x_before = {
+        let layout = app.screen().layout_nodes();
+        let id = app.screen().id("text:beta@wonton.test").unwrap();
+        layout.iter().find(|n| n.id == id).unwrap().bounds.origin.x.0
+    };
+
+    // 1. Start dragging first card downward past second card, then trigger live quota refresh WHILE HELD.
+    app.drag_and_hold(
+        "role:button[拖动排序] >> nth=0",
+        point(px(0.0), px(150.0)),
+        DragOptions::default(),
+    )
+    .unwrap();
+    app.wait_for("id:drag-origin-placeholder").unwrap();
+    app.wait_for("id:drag-insertion-indicator").unwrap();
+
+    // Live quota update arrives mid-drag (90% -> 8%, 95% -> 63%).
+    app.press_key("ctrl+alt+1").unwrap();
+    app.wait_for("8%").unwrap();
+    app.wait_for("63%").unwrap();
+
+    // Drag state, origin placeholder, and insertion indicator remain intact across live refresh!
+    assert!(app.screen().matches("id:drag-origin-placeholder").unwrap());
+    assert!(app.screen().matches("id:drag-insertion-indicator").unwrap());
+
+    // Fixed-width numeric quota slots never resize when digits change (90% -> 8%).
+    let pct_width_after = width_of(&mut app, "text:8% >> nth=0");
+    assert!(
+        (pct_width_before - pct_width_after).abs() < 0.5,
+        "quota percentage slot width changed: before={pct_width_before}, after={pct_width_after}"
+    );
+
+    // 2. Cancel active drag via Escape -> cards snap back cleanly without reordering.
+    app.press_key("escape").unwrap();
+    app.wait_for_gone("id:drag-origin-placeholder", GONE).unwrap();
+    app.wait_for_gone("id:drag-insertion-indicator", GONE).unwrap();
+    assert!(
+        y_of(&mut app, "text:alpha@wonton.test") < y_of(&mut app, "text:beta@wonton.test"),
+        "cancel must preserve original order"
+    );
+
+    // 3. Drag first card again while a live error banner arrives on gamma, then drop to reorder.
+    app.drag_and_hold(
+        "role:button[拖动排序] >> nth=0",
+        point(px(0.0), px(150.0)),
+        DragOptions::default(),
+    )
+    .unwrap();
+    app.wait_for("id:drag-insertion-indicator").unwrap();
+    app.press_key("ctrl+alt+2").unwrap();
+    app.wait_for("刷新失败：网络超时").unwrap();
+    assert!(app.screen().matches("id:drag-insertion-indicator").unwrap());
+
+    app.drop_held().unwrap();
+    app.wait_for_gone("id:drag-insertion-indicator", GONE).unwrap();
+    app.idle(Duration::from_millis(350)).unwrap();
+
+    let y_beta_reordered = y_of(&mut app, "text:beta@wonton.test");
+    let y_alpha_reordered = y_of(&mut app, "text:alpha@wonton.test");
+    let y_gamma_reordered = y_of(&mut app, "text:gamma@wonton.test");
+    assert!(
+        y_beta_reordered < y_alpha_reordered && y_alpha_reordered < y_gamma_reordered,
+        "expected beta ({y_beta_reordered}) < alpha ({y_alpha_reordered}) < gamma ({y_gamma_reordered}) after drop"
+    );
+
+    // Zero cross-card state corruption: 上次使用 stays on beta, error stays on gamma.
+    let badge_y = y_of(&mut app, "text:上次使用");
+    assert!(
+        (badge_y - y_beta_reordered).abs() < 20.0,
+        "上次使用 must remain on beta@wonton.test after reorder"
+    );
+    let beta_email_x_after = {
+        let layout = app.screen().layout_nodes();
+        let id = app.screen().id("text:beta@wonton.test").unwrap();
+        layout.iter().find(|n| n.id == id).unwrap().bounds.origin.x.0
+    };
+    assert!((beta_email_x_before - beta_email_x_after).abs() < 0.5);
+
+    // 4. Keyboard move parity: focus first grip (`beta`) and press ArrowDown.
+    app.press("role:button[拖动排序] >> nth=0").unwrap();
+    app.press_key("down").unwrap();
+    app.idle(Duration::from_millis(250)).unwrap();
+    let y_alpha_kb = y_of(&mut app, "text:alpha@wonton.test");
+    let y_beta_kb = y_of(&mut app, "text:beta@wonton.test");
+    assert!(
+        y_alpha_kb < y_beta_kb,
+        "expected keyboard ArrowDown on first grip to swap beta below alpha: alpha={y_alpha_kb}, beta={y_beta_kb}"
+    );
+}
+
+#[test]
+fn desktop_keymap_ime_modal_isolation_conflict_and_reset() {
+    let entry = nsh_app_wonton::seed_storage_entry_with_last_used_for_test(
+        &[("alpha@wonton.test", "Ultra"), ("beta@wonton.test", "Pro")],
+        Some("alpha@wonton.test"),
+    );
+
+    let mut config = EngineConfig::new(Root::of::<nsh_app_wonton::TestApp>());
+    config.viewport = size(px(860.0), px(640.0));
+    config.environment.os = Os::Windows;
+    config.environment.idiom = Idiom::Desktop;
+    config.storage = Some(MemoryStorage::new([entry]));
+    let mut app = Headless::start(config).unwrap();
+
+    app.wait_for("alpha@wonton.test").unwrap();
+    app.wait_for("beta@wonton.test").unwrap();
+
+    // 1. `Mod+F` (`search.focus`) focuses the account filter input.
+    app.clear_commands();
+    app.press_key("mod+f").unwrap();
+    let search_id = app.screen().id("label:筛选账号").unwrap();
+    assert!(
+        app.screen()
+            .commands()
+            .iter()
+            .any(|(id, cmd)| *id == search_id && matches!(cmd, nsh_core::Command::Focus)),
+        "expected Mod+F to focus account search input"
+    );
+
+    // 2. IME composition protection (`When::Auto`): compose + type_text is not hijacked.
+    app.compose("label:筛选账号", "账号").unwrap();
+    app.type_text("label:筛选账号", "beta").unwrap();
+    assert_eq!(app.screen().input_text("label:筛选账号").unwrap(), Some("beta"));
+    app.wait_for("匹配 1/2 个").unwrap();
+    assert!(!app.screen().shows("alpha@wonton.test"));
+
+    // 3. `Alt+Enter` (`window.fullscreen`, non-F11) emits FullScreen request without panicking.
+    app.press("role:checkbox[选择 beta@wonton.test]").unwrap();
+    app.clear_commands();
+    app.press_key("alt+enter").unwrap();
+    assert!(
+        app.screen().commands().iter().any(|(_, cmd)| matches!(
+            cmd,
+            nsh_core::Command::Desktop(d)
+                if matches!(
+                    d.as_ref(),
+                    nsh_core::desktop::DesktopCommand::Request(
+                        nsh_core::desktop::WindowRequest::SetMode(
+                            nsh_core::desktop::WindowMode::FullScreen
+                        )
+                    )
+                )
+        )),
+        "expected Alt+Enter to request WindowMode::FullScreen"
+    );
+
+    // 4. `Mod+,` opens Settings; modal isolates `Alt+Left` so filter stays intact while modal open.
+    app.press_key("mod+,").unwrap();
+    app.wait_for("应用设置").unwrap();
+    app.wait_for("应用内快捷键 (Keymap)").unwrap();
+    app.press_key("alt+left").unwrap();
+    assert!(app.screen().shows("应用设置"));
+    assert!(!app.screen().shows("alpha@wonton.test"));
+    assert!(app.screen().shows("已选 1/2 个（导出 / 刷新 / 删除仅含所选）"));
+
+    // 5. Escape while recording cancels recording without closing Settings.
+    app.press("id:keymap-row-search.focus >> 改绑").unwrap();
+    app.wait_for("label:输入 聚焦账号筛选 快捷键").unwrap();
+    app.press_key("escape").unwrap();
+    app.wait_for_gone("label:输入 聚焦账号筛选 快捷键", GONE).unwrap();
+    assert!(app.screen().shows("应用设置"));
+
+    // 6. Reject reserved `F11`, report conflict on `ctrl+,`, then rebind cleanly to `ctrl+shift+k`.
+    app.press("id:keymap-row-search.focus >> 改绑").unwrap();
+    app.clear("label:输入 聚焦账号筛选 快捷键").unwrap();
+    app.type_text("label:输入 聚焦账号筛选 快捷键", "f11").unwrap();
+    app.press("id:keymap-row-search.focus >> 应用").unwrap();
+    app.wait_for("无效或系统保留快捷键：reserved OS shortcut `f11` (it toggles full screen)")
+        .unwrap();
+
+    app.clear("label:输入 聚焦账号筛选 快捷键").unwrap();
+    app.type_text("label:输入 聚焦账号筛选 快捷键", "ctrl+,").unwrap();
+    app.press("id:keymap-row-search.focus >> 应用").unwrap();
+    app.wait_for("替换冲突").unwrap();
+
+    app.clear("label:输入 聚焦账号筛选 快捷键").unwrap();
+    app.type_text("label:输入 聚焦账号筛选 快捷键", "ctrl+shift+k").unwrap();
+    app.press("id:keymap-row-search.focus >> 应用").unwrap();
+    app.wait_for_gone("label:输入 聚焦账号筛选 快捷键", GONE).unwrap();
+    assert!(app.screen().shows("Ctrl+Shift+K"));
+
+    // Close Settings -> rebound `ctrl+shift+k` focuses search, `alt+left` clears search filter.
+    app.press("role:button[关闭]").unwrap();
+    app.wait_for_gone("应用设置", GONE).unwrap();
+    app.press("role:checkbox[选择 beta@wonton.test]").unwrap();
+    app.clear_commands();
+    app.press_key("ctrl+shift+k").unwrap();
+    assert!(
+        app.screen()
+            .commands()
+            .iter()
+            .any(|(id, cmd)| *id == search_id && matches!(cmd, nsh_core::Command::Focus)),
+        "expected rebound Ctrl+Shift+K to focus account search input"
+    );
+
+    app.press("role:checkbox[选择 beta@wonton.test]").unwrap();
+    app.press_key("alt+left").unwrap();
+    app.wait_for("alpha@wonton.test").unwrap();
+
+    // Reset all bindings back to defaults.
+    app.press_key("mod+,").unwrap();
+    app.wait_for("应用设置").unwrap();
+    app.press("role:button[恢复全部默认]").unwrap();
+    app.wait_for("Ctrl+F").unwrap();
+    app.press("role:button[关闭]").unwrap();
+    app.wait_for_gone("应用设置", GONE).unwrap();
+}
+
+#[test]
+fn runtime_reduce_motion_theme_and_long_copy_stress() {
+    let long_email = "very.long.developer.account.name.for.wonton.m4.overflow.verification@enterprise.example.com";
+    let entry = nsh_app_wonton::seed_storage_entry_with_last_used_for_test(
+        &[(long_email, "Ultra"), ("beta@wonton.test", "Pro")],
+        Some(long_email),
+    );
+
+    let mut config = EngineConfig::new(Root::of::<nsh_app_wonton::M4HarnessApp>());
+    config.viewport = size(px(760.0), px(600.0));
+    config.environment.os = Os::Windows;
+    config.environment.idiom = Idiom::Desktop;
+    config.storage = Some(MemoryStorage::new([entry]));
+    let mut app = Headless::start(config).unwrap();
+
+    app.wait_for(long_email).unwrap();
+    app.wait_for("90%").unwrap();
+
+    // Verify long email truncates cleanly without pushing trailing action buttons or percentages off-viewport.
+    let layout = app.screen().layout_nodes();
+    let bounds_of = |selector: &str| {
+        let id = app.screen().id(selector).unwrap();
+        layout
+            .iter()
+            .find(|n| n.id == id)
+            .map(|n| n.bounds)
+            .unwrap()
+    };
+    let email_bounds = bounds_of(&format!("text:{long_email}"));
+    let badge_bounds = bounds_of("text:上次使用");
+    let pct_bounds = bounds_of("text:90% >> nth=0");
+    assert!(
+        email_bounds.origin.x.0 + email_bounds.size.width.0 <= badge_bounds.origin.x.0 + 1.0,
+        "long email ({:?}) must not overlap 上次使用 badge ({:?})",
+        email_bounds,
+        badge_bounds
+    );
+    assert!(
+        pct_bounds.origin.x.0 + pct_bounds.size.width.0 <= 760.0,
+        "quota percentage readout clipped past viewport: {:?}",
+        pct_bounds
+    );
+
+    // Toggle runtime reduce_motion ON (`ctrl+alt+3`), switch Dark mode, open/close Settings, update quota.
+    app.press_key("ctrl+alt+3").unwrap();
+    app.press("role:button[深色模式]").unwrap();
+    app.press_key("mod+,").unwrap();
+    app.wait_for("应用设置").unwrap();
+    app.press_key("escape").unwrap();
+    app.wait_for_gone("应用设置", GONE).unwrap();
+
+    app.press_key("ctrl+alt+1").unwrap();
+    app.wait_for("63%").unwrap();
+
+    // Toggle runtime reduce_motion back OFF and restore Light mode.
+    app.press_key("ctrl+alt+3").unwrap();
+    app.press("role:button[浅色模式]").unwrap();
+    assert!(app.screen().shows(long_email));
 }

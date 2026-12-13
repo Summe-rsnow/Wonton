@@ -1,10 +1,14 @@
-//! Virtualized account card cell with zero per-row local UI signals and
-//! `reduce_motion()`-aware drag-to-reorder support.
+//! Virtualized account card cell with zero per-row local UI signals,
+//! Bento 2.0 semantic surfaces, and Motion 2.0 `D` drag-to-reorder + keyboard move parity.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use bento::motion::{
+    drag_release_spring, effective_duration_for, is_reduced_motion, trigger_layout_animation,
+    MotionToken, SELECTION_MS,
+};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 use nsh_core::Cursor;
@@ -14,15 +18,23 @@ use crate::google::{AccountTier, ModelQuota};
 use crate::launch::LaunchTarget;
 use crate::store;
 use crate::ui::{
-    card, checkbox, divider, hint_tooltip, icon_action, icon_action_disabled,
-    icon_action_spinning_with_tip, icons, quota_row, status_badge, tier_badge, IconKind, ValueTone,
+    border_color, card, checkbox, divider, focus_ring, hint_tooltip, icon_action,
+    icon_action_disabled, icon_action_spinning_with_tip, icons, quota_row, radius_tier,
+    status_badge, surface_color, text_color_role, tier_badge, toolbar_separator, BorderRole,
+    IconKind, RadiusTier, SurfaceRole, TextRole, ValueTone,
 };
 
 const ROW_GAP: f32 = 8.0;
 const ESTIMATED_ROW_HEIGHT: f32 = 140.0;
 const DRAG_OVERSHOOT: f32 = 10.0;
 const SLOT_HYSTERESIS: f32 = 2.0;
-const REORDER_ANIM_MS: f32 = 140.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct DragInsertion {
+    pub(super) id: u32,
+    pub(super) from_index: usize,
+    pub(super) to_index: usize,
+}
 
 #[derive(Debug, Clone)]
 struct CardSlot {
@@ -50,10 +62,13 @@ struct ActiveDrag {
     max_dy: f32,
 }
 
-/// Lightweight drag-to-reorder controller compatible with `virtual_list` cell recycling.
+/// Lightweight drag-to-reorder controller compatible with `list` cell recycling,
+/// Motion 2.0 `D` critically damped release springs, insertion indicators, and keyboard parity.
 #[derive(Clone)]
 pub(super) struct VirtualDragReorder {
     pub(super) dragging_id: Signal<Option<u32>>,
+    pub(super) focused_id: Signal<Option<u32>>,
+    pub(super) insertion: Signal<Option<DragInsertion>>,
     get_ids: Rc<dyn Fn() -> Vec<u32>>,
     on_reorder: Rc<dyn Fn(u32, usize)>,
     heights: Rc<RefCell<HashMap<u32, f32>>>,
@@ -68,6 +83,8 @@ impl VirtualDragReorder {
     ) -> Self {
         Self {
             dragging_id: signal(None),
+            focused_id: signal(None),
+            insertion: signal(None),
             get_ids: Rc::new(get_ids),
             on_reorder: Rc::new(on_reorder),
             heights: Rc::new(RefCell::new(HashMap::new())),
@@ -88,6 +105,9 @@ impl VirtualDragReorder {
 
     fn unregister(&self, id: u32) {
         self.motions.borrow_mut().remove(&id);
+        if self.focused_id.get_untracked() == Some(id) {
+            self.focused_id.set(None);
+        }
         let removed_active = self.active.borrow().as_ref().is_some_and(|d| d.id == id);
         if removed_active {
             self.cancel(id);
@@ -154,6 +174,11 @@ impl VirtualDragReorder {
             max_dy,
         });
         self.dragging_id.set(Some(id));
+        self.insertion.set(Some(DragInsertion {
+            id,
+            from_index,
+            to_index: from_index,
+        }));
     }
 
     fn move_to(&self, id: u32, page_y: f32) {
@@ -184,8 +209,13 @@ impl VirtualDragReorder {
             return;
         }
         drag.to_index = next_to;
+        self.insertion.set(Some(DragInsertion {
+            id,
+            from_index: drag.from_index,
+            to_index: next_to,
+        }));
 
-        let instant = untracked(reduce_motion);
+        let instant = untracked(is_reduced_motion);
         let mut motions = self.motions.borrow_mut();
         for (idx, slot) in drag.slots.iter().enumerate() {
             if slot.id == id {
@@ -197,9 +227,29 @@ impl VirtualDragReorder {
                 && (motion.last_shift - target_shift).abs() > 0.5
             {
                 motion.last_shift = target_shift;
-                animate_offset(&motion.offset_y, target_shift, instant);
+                animate_sibling_offset(&motion.offset_y, target_shift, instant);
             }
         }
+    }
+
+    /// Keyboard-equivalent reorder helper moving `id` by `delta` (`-1` up, `+1` down)
+    /// within list bounds, invoking `on_reorder` with a one-shot `L` layout transition.
+    pub(super) fn move_by_step(&self, id: u32, delta: isize) -> bool {
+        if delta == 0 || id == 0 {
+            return false;
+        }
+        let ids = (self.get_ids)();
+        let Some(cur_idx) = ids.iter().position(|&item_id| item_id == id) else {
+            return false;
+        };
+        let next_idx = (cur_idx as isize + delta).clamp(0, ids.len().saturating_sub(1) as isize)
+            as usize;
+        if next_idx == cur_idx {
+            return false;
+        }
+        trigger_layout_animation(MotionToken::Layout);
+        (self.on_reorder)(id, next_idx);
+        true
     }
 
     fn finish(&self, id: u32) {
@@ -214,7 +264,7 @@ impl VirtualDragReorder {
         let Some(drag) = taken else {
             return;
         };
-        let instant = untracked(reduce_motion);
+        let instant = untracked(is_reduced_motion);
         let reordered = drag.to_index != drag.from_index;
 
         if reordered {
@@ -228,7 +278,7 @@ impl VirtualDragReorder {
                 if *slot_id == drag.id {
                     if !instant && residual.abs() > 0.5 {
                         motion.offset_y.set(residual);
-                        animate_offset(&motion.offset_y, 0.0, false);
+                        animate_release_spring(&motion.offset_y, 0.0, false);
                     } else {
                         motion.offset_y.set(0.0);
                     }
@@ -242,10 +292,11 @@ impl VirtualDragReorder {
             let mut motions = self.motions.borrow_mut();
             for motion in motions.values_mut() {
                 motion.last_shift = 0.0;
-                animate_offset(&motion.offset_y, 0.0, instant);
+                animate_release_spring(&motion.offset_y, 0.0, instant);
             }
         }
         self.dragging_id.set(None);
+        self.insertion.set(None);
     }
 
     fn cancel(&self, id: u32) {
@@ -260,22 +311,41 @@ impl VirtualDragReorder {
         if taken.is_none() {
             return;
         }
-        let instant = untracked(reduce_motion);
+        let instant = untracked(is_reduced_motion);
         let mut motions = self.motions.borrow_mut();
         for motion in motions.values_mut() {
             motion.last_shift = 0.0;
-            animate_offset(&motion.offset_y, 0.0, instant);
+            animate_release_spring(&motion.offset_y, 0.0, instant);
         }
         drop(motions);
         self.dragging_id.set(None);
+        self.insertion.set(None);
+    }
+
+    pub(super) fn cancel_active(&self) -> bool {
+        let active_id = self.active.borrow().as_ref().map(|d| d.id);
+        if let Some(id) = active_id {
+            self.cancel(id);
+            true
+        } else {
+            false
+        }
     }
 }
 
-fn animate_offset(value: &AnimatedValue, to: f32, instant: bool) {
+fn animate_sibling_offset(value: &AnimatedValue, to: f32, instant: bool) {
     if instant {
         value.set(to);
     } else {
-        value.timing(to, REORDER_ANIM_MS, Easing::EaseOut);
+        value.timing(to, SELECTION_MS, Easing::EaseInOut);
+    }
+}
+
+fn animate_release_spring(value: &AnimatedValue, to: f32, instant: bool) {
+    if instant {
+        value.set(to);
+    } else {
+        value.spring(to, drag_release_spring());
     }
 }
 
@@ -344,7 +414,7 @@ pub(super) fn account_card(
     pending_delete: Signal<Option<Vec<u32>>>,
 ) -> impl IntoElement {
     let offset_y = animated_value(0.0);
-    let account = computed(move || store::account_card_view_at(at.index()));
+    let account = computed(move || store::filtered_account_card_view_at(at.index()));
     let id = move || account.with(|a| a.as_ref().map_or(0, |a| a.id));
 
     let bound_id = Rc::new(Cell::new(0_u32));
@@ -400,6 +470,36 @@ pub(super) fn account_card(
         let cur = id();
         cur != 0 && dragging_id.get() == Some(cur)
     };
+    {
+        let dragging_check = drag.dragging_id;
+        effect(move || {
+            if is_reduced_motion() && dragging_check.get().is_none() {
+                offset_y.set(0.0);
+            }
+        });
+    }
+    let can_reorder = move || store::search_query().trim().is_empty() && store::account_count() >= 2;
+    let is_selected = move || {
+        let cur = id();
+        cur != 0 && store::is_selected(cur)
+    };
+    let is_last_used = move || account.with(|a| a.as_ref().is_some_and(|a| a.is_last_used));
+
+    let insertion = drag.insertion;
+    let show_top_insertion = move || {
+        let cur = id();
+        let row_idx = at.index();
+        insertion.get().is_some_and(|ins| {
+            ins.id != cur && ins.to_index < ins.from_index && ins.to_index == row_idx
+        })
+    };
+    let show_bottom_insertion = move || {
+        let cur = id();
+        let row_idx = at.index();
+        insertion.get().is_some_and(|ins| {
+            ins.id != cur && ins.to_index > ins.from_index && ins.to_index == row_idx
+        })
+    };
 
     let drag_layout = drag.clone();
     let drag_card_grant = drag.clone();
@@ -410,28 +510,65 @@ pub(super) fn account_card(
     let drag_grip_move = drag.clone();
     let drag_grip_release = drag.clone();
     let drag_grip_terminate = drag.clone();
+    let drag_grip_focus = drag.clone();
+    let drag_grip_blur = drag.clone();
 
+    let grip_ref = element_ref();
+    let grip_ref_press = grip_ref;
     let grip = view()
+        .element_ref(&grip_ref)
         .w(px(22.0))
         .h(px(24.0))
-        .rounded(px(6.0))
+        .rounded(move || radius_tier(RadiusTier::Sm))
         .items_center()
         .justify_center()
-        .cursor(Cursor::Grab)
-        .hover(|s| s.bg(move || theme().muted))
-        .style_when(is_dragging, |s| {
-            s.cursor(Cursor::Grabbing).bg(move || theme().muted)
-        })
-        .accessible(true)
+        .focusable(true)
+        .role(AccessibilityRole::Button)
         .label("拖动排序")
-        .tooltip(hint_tooltip("拖拽调整顺序"))
+        .focus_visible(focus_ring)
+        .on_press(move |_: &()| {
+            grip_ref_press.focus();
+        })
+        .on_focus(move || {
+            let cur = id();
+            if cur != 0 {
+                drag_grip_focus.focused_id.set(Some(cur));
+            }
+        })
+        .on_blur(move || {
+            let cur = id();
+            if drag_grip_blur.focused_id.get_untracked() == Some(cur) {
+                drag_grip_blur.focused_id.set(None);
+            }
+        })
+        .style_when(can_reorder, |s| s.cursor(Cursor::Grab))
+        .hover(move |s| {
+            s.style_when(can_reorder, |s| {
+                s.bg(move || surface_color(SurfaceRole::Inset))
+            })
+        })
+        .style_when(move || !can_reorder(), |s| s.opacity(0.4))
+        .style_when(is_dragging, |s| {
+            s.cursor(Cursor::Grabbing)
+                .bg(move || surface_color(SurfaceRole::Inset))
+        })
+        .tooltip(hint_tooltip(move || {
+            if can_reorder() {
+                SharedString::from("拖拽或按 ↑/↓ 调整顺序")
+            } else if !store::search_query().trim().is_empty() {
+                SharedString::from("清空筛选后可调整顺序")
+            } else {
+                SharedString::from("至少两个账号时可排序")
+            }
+        }))
         .claim_touches(TouchClaim::on_start().ask(|request: &ClaimRequest| {
-            if store::account_count() >= 2 {
+            if store::search_query_untracked().trim().is_empty() && store::account_count() >= 2 {
                 request.claim();
             }
         }))
         .keep_touches(true)
         .on_responder_grant(move |event: &ResponderEvent| {
+            grip_ref.focus();
             drag_grip_grant.begin(id(), event.page.y.0);
         })
         .on_responder_move(move |event: &ResponderEvent| {
@@ -445,24 +582,40 @@ pub(super) fn account_card(
         })
         .child(icons::svg_icon(icons::GRIP, 14.0, move || {
             if is_dragging() {
-                theme().foreground
+                text_color_role(TextRole::Primary)
             } else {
-                theme().muted_foreground
+                text_color_role(TextRole::Secondary)
             }
         }));
 
-    card()
+    let card_view = card()
         .bind_translate_y(&offset_y)
         .z_index(move || if is_dragging() { 20 } else { 0 })
-        .style_when(is_dragging, |s| {
-            s.cursor(Cursor::Grabbing)
-                .border_color(move || theme().primary)
-                .shadow_lg()
+        .transition_colors()
+        .duration(move || effective_duration_for(MotionToken::Hover))
+        .hover(move |s| {
+            s.style_when(
+                move || !is_dragging() && !is_selected(),
+                |s| s.border_color(move || border_color(BorderRole::Strong)),
+            )
         })
         .style_when(
-            move || !is_dragging() && account.with(|a| a.as_ref().is_some_and(|a| a.is_last_used)),
+            move || !is_dragging() && is_selected(),
+            |s| {
+                s.bg(move || theme().accent.opacity(0.28))
+                    .border_color(move || theme().primary.opacity(0.65))
+            },
+        )
+        .style_when(
+            move || !is_dragging() && !is_selected() && is_last_used(),
             |s| s.border_color(move || theme().primary.opacity(0.45)),
         )
+        .style_when(is_dragging, |s| {
+            s.cursor(Cursor::Grabbing)
+                .bg(move || surface_color(SurfaceRole::Overlay))
+                .border_color(move || border_color(BorderRole::Focus))
+                .shadow_lg()
+        })
         .on_layout(move |bounds: &Bounds<Points>| {
             let cur = account.with_untracked(|a| a.as_ref().map_or(0, |a| a.id));
             if cur != 0 {
@@ -475,7 +628,8 @@ pub(super) fn account_card(
                 ..PanActivation::default()
             })
             .ask(|request: &ClaimRequest| {
-                if store::account_count() >= 2 {
+                if store::search_query_untracked().trim().is_empty() && store::account_count() >= 2
+                {
                     request.claim();
                 }
             }),
@@ -501,7 +655,7 @@ pub(super) fn account_card(
                 .gap_2()
                 .child(grip)
                 .child(checkbox(
-                    move || store::is_selected(id()),
+                    is_selected,
                     || false,
                     select_label,
                     None,
@@ -514,7 +668,7 @@ pub(super) fn account_card(
                         .number_of_lines(1)
                         .text_sm()
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(move || theme().foreground),
+                        .text_color(move || text_color_role(TextRole::Primary)),
                 )
                 .child(when(
                     move || account.with(|a| a.as_ref().and_then(|a| a.tier).is_some()),
@@ -526,10 +680,9 @@ pub(super) fn account_card(
                         })
                     },
                 ))
-                .child(when(
-                    move || account.with(|a| a.as_ref().is_some_and(|a| a.is_last_used)),
-                    || status_badge("上次使用", ValueTone::Info),
-                ))
+                .child(when(is_last_used, || {
+                    status_badge("上次使用", ValueTone::Info)
+                }))
                 .child(when(
                     move || account.with(|a| a.as_ref().is_some_and(|a| a.needs_login)),
                     || status_badge("需重新登录", ValueTone::Bad),
@@ -537,9 +690,12 @@ pub(super) fn account_card(
                 .child(view().flex_1())
                 .child(
                     text(age)
+                        .min_w(px(52.0))
                         .flex_shrink_0()
+                        .text_right()
                         .text_xs()
-                        .text_color(move || theme().muted_foreground),
+                        .tabular_nums()
+                        .text_color(move || text_color_role(TextRole::Secondary)),
                 )
                 .child(
                     view()
@@ -547,13 +703,7 @@ pub(super) fn account_card(
                         .items_center()
                         .gap_1()
                         .children(client_launch_buttons(id))
-                        .child(
-                            view()
-                                .w(px(1.0))
-                                .h(px(14.0))
-                                .mx(px(2.0))
-                                .bg(move || theme().border),
-                        )
+                        .child(toolbar_separator())
                         .child(icon_action(
                             IconKind::Subtle,
                             icons::DOWNLOAD,
@@ -607,12 +757,64 @@ pub(super) fn account_card(
         .child(when(move || models.with(|m| m.is_empty()), move || {
             text("正在读取额度…")
                 .text_xs()
-                .text_color(move || theme().muted_foreground)
+                .text_color(move || text_color_role(TextRole::Secondary))
         }))
         .child(when(move || error().is_some(), move || {
-            text(move || error().map(|error| format!("刷新失败：{error}")).unwrap_or_default())
-                .text_xs()
-                .text_color(move || ValueTone::Bad.color())
+            view()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .child(icons::svg_icon(icons::ALERT_TRIANGLE, 12.0, move || {
+                    ValueTone::Bad.foreground_color()
+                }))
+                .child(
+                    text(move || {
+                        error()
+                            .map(|error| format!("刷新失败：{error}"))
+                            .unwrap_or_default()
+                    })
+                    .text_xs()
+                    .text_color(move || ValueTone::Bad.foreground_color()),
+                )
+        }));
+
+    view()
+        .relative()
+        .child(when(is_dragging, move || {
+            view()
+                .test_id("drag-origin-placeholder")
+                .accessible(false)
+                .absolute()
+                .inset_0()
+                .rounded(move || radius_tier(RadiusTier::Lg))
+                .border_1()
+                .border_color(move || border_color(BorderRole::Focus).opacity(0.45))
+                .bg(move || surface_color(SurfaceRole::Inset).opacity(0.6))
+        }))
+        .child(card_view)
+        .child(when(show_top_insertion, move || {
+            view()
+                .test_id("drag-insertion-indicator")
+                .accessible(false)
+                .absolute()
+                .top(px(-5.0))
+                .left_0()
+                .right_0()
+                .h(px(2.0))
+                .rounded_full()
+                .bg(move || theme().primary)
+        }))
+        .child(when(show_bottom_insertion, move || {
+            view()
+                .test_id("drag-insertion-indicator")
+                .accessible(false)
+                .absolute()
+                .bottom(px(-5.0))
+                .left_0()
+                .right_0()
+                .h(px(2.0))
+                .rounded_full()
+                .bg(move || theme().primary)
         }))
 }
 

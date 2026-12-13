@@ -98,6 +98,30 @@ pub(super) fn state() -> Signal<State> {
 #[derive(Clone, Default)]
 struct MainWindowSlot(Option<nsh_core::element::desktop::WindowRef>);
 
+#[derive(Clone, Default)]
+struct SearchQuerySlot(String);
+
+fn search_slot() -> Signal<SearchQuerySlot> {
+    global::<SearchQuerySlot>()
+}
+
+/// Active case-insensitive email filter for the account list (tracked where read).
+pub(crate) fn search_query() -> String {
+    search_slot().with(|slot| slot.0.clone())
+}
+
+pub(crate) fn search_query_untracked() -> String {
+    search_slot().with_untracked(|slot| slot.0.clone())
+}
+
+pub(crate) fn set_search_query(query: &str) {
+    search_slot().set(SearchQuerySlot(query.to_owned()));
+}
+
+pub(crate) fn clear_search_query() {
+    search_slot().set(SearchQuerySlot(String::new()));
+}
+
 /// Registers the active main desktop window handle so background store actions
 /// (batch refresh / import) can report taskbar progress on `Target::Own`.
 pub(crate) fn set_main_window(window: nsh_core::element::desktop::WindowRef) {
@@ -123,6 +147,36 @@ pub(crate) fn clear_taskbar_progress() {
 /// The accounts' ids, in order (tracked where it is read).
 pub(crate) fn account_ids() -> Vec<u32> {
     state().with(|state| state.accounts.iter().map(|account| account.id).collect())
+}
+
+/// Account ids matching the active [`search_query()`] filter (tracked where read).
+pub(crate) fn filtered_account_ids() -> Vec<u32> {
+    let query = search_query().trim().to_ascii_lowercase();
+    state().with(|state| {
+        state
+            .accounts
+            .iter()
+            .filter(|account| {
+                query.is_empty() || account.email.to_ascii_lowercase().contains(&query)
+            })
+            .map(|account| account.id)
+            .collect()
+    })
+}
+
+/// How many accounts match the active [`search_query()`] filter (tracked where read).
+pub(crate) fn filtered_account_count() -> usize {
+    let query = search_query().trim().to_ascii_lowercase();
+    if query.is_empty() {
+        return account_count();
+    }
+    state().with(|state| {
+        state
+            .accounts
+            .iter()
+            .filter(|account| account.email.to_ascii_lowercase().contains(&query))
+            .count()
+    })
 }
 
 /// How many accounts there are (tracked where it is read).
@@ -163,14 +217,71 @@ pub(crate) fn account_card_view(id: u32) -> Option<AccountCardView> {
     })
 }
 
-/// UI-only projection for the account card at `index` (used by `virtual_list`).
-pub(crate) fn account_card_view_at(index: usize) -> Option<AccountCardView> {
+/// UI-only projection for the filtered account card at `index` (used by `list`).
+pub(crate) fn filtered_account_card_view_at(index: usize) -> Option<AccountCardView> {
+    let query = search_query().trim().to_ascii_lowercase();
     state().with(|state| {
-        state
-            .accounts
-            .get(index)
-            .map(|account| project_card_view(state, account))
+        if query.is_empty() {
+            state
+                .accounts
+                .get(index)
+                .map(|account| project_card_view(state, account))
+        } else {
+            state
+                .accounts
+                .iter()
+                .filter(|account| account.email.to_ascii_lowercase().contains(&query))
+                .nth(index)
+                .map(|account| project_card_view(state, account))
+        }
     })
+}
+
+/// Test-only helper to push a live quota update onto a mounted account without altering list order.
+pub(crate) fn apply_quota_update_for_test(
+    email: &str,
+    remaining: f32,
+    weekly_remaining: Option<f32>,
+    reset: Option<&str>,
+    error: Option<&str>,
+) {
+    let now_ms = nsh_core::time::unix_ms() as i64;
+    state().update(|state| {
+        if let Some(account) = state
+            .accounts
+            .iter_mut()
+            .find(|a| a.email.eq_ignore_ascii_case(email))
+        {
+            state.refreshing_ids.retain(|id| *id != account.id);
+            if let Some(err) = error {
+                account.error = Some(err.to_owned());
+            } else {
+                account.error = None;
+                account.needs_login = false;
+                account.fetched_at = Some(now_ms);
+                if account.models.is_empty() {
+                    account.models.push(ModelQuota {
+                        name: "Gemini".to_owned(),
+                        remaining,
+                        reset: reset.map(str::to_owned),
+                        weekly_remaining,
+                        weekly_reset: None,
+                        is_weekly_only: false,
+                    });
+                } else {
+                    for model in &mut account.models {
+                        model.remaining = remaining;
+                        if let Some(w) = weekly_remaining {
+                            model.weekly_remaining = Some(w);
+                        }
+                        if let Some(r) = reset {
+                            model.reset = Some(r.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+    });
 }
 
 /// Records `email` as the most recently launched/switched account and persists it.

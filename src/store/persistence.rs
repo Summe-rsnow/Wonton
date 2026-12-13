@@ -87,6 +87,7 @@ pub(crate) fn load() {
 
 /// Reads persisted app state without querying the OS autostart registry (used by headless tests).
 pub(crate) fn load_without_os_autostart() {
+    super::keymap::load_persisted_keymap();
     let Some(raw) = Storage::get_item(STORAGE_KEY) else {
         set_color_scheme(Appearance::System);
         return;

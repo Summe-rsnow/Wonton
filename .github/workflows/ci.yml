@@ -15,11 +15,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Guard against uncommitted [patch] overrides
+      - name: Guard against local path overrides and [patch]
         shell: pwsh
         run: |
           if (Select-String -Path Cargo.toml -Pattern '^\s*\[patch\.') {
-            throw "Cargo.toml contains an uncommented [patch.*] section; disable local patches before committing."
+            throw "Cargo.toml contains an uncommented [patch.*] section; disable local overrides before committing."
+          }
+          if (Select-String -Path Cargo.toml -Pattern '^[ \t]*(bento|mochi)\s*=\s*\{[^}]*\bpath\s*=' -Quiet) {
+            throw "Cargo.toml contains an uncommented local path dependency for bento/mochi; disable local overrides before committing."
           }
 
       - name: Install Linux dependencies

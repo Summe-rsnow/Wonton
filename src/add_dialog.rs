@@ -4,13 +4,12 @@
 //! reports when to close and the screen owns that state. Its fields are
 //! signals of this component, disposed with it when the dialog closes.
 
-use nsh_base::{tabs, theme};
 use nsh_core::prelude::*;
 
 use crate::store;
 use crate::ui::{
-    action, action_busy, action_disabled, modal_dialog, styled_tab, textarea, ButtonKind,
-    ValueTone,
+    action, action_busy, action_disabled, modal_dialog, section_header, styled_tab, tab_group,
+    text_color_role, textarea, ButtonKind, TextRole, ValueTone,
 };
 
 /// What the dialog reports: the user asked to close it.
@@ -44,16 +43,11 @@ pub(crate) fn AddDialog(cx: Scope<AddDialogEvent>) -> impl IntoElement {
             .child(
                 view()
                     .gap_1()
-                    .child(
-                        text("添加账号")
-                            .text_base()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(move || theme().foreground),
-                    )
+                    .child(section_header("添加账号"))
                     .child(
                         text("网页授权最省事；也可以粘贴 refresh_token，或直接读本机已登录的账号。")
                             .text_xs()
-                            .text_color(move || theme().muted_foreground),
+                            .text_color(move || text_color_role(TextRole::Secondary)),
                     ),
             )
             .child(tab_row(tab_now))
@@ -85,19 +79,7 @@ fn tab_row(current: Signal<Tab>) -> impl IntoElement {
     let item = move |value: Tab, label: &'static str| {
         styled_tab(label, move || current.get() == value, move || current.set(value))
     };
-    tabs()
-        .flex_row()
-        .self_start()
-        .gap_1()
-        .p_1()
-        .rounded(theme().radius)
-        .bg(move || theme().muted)
-        .indicator_style(|s| {
-            s.top_1()
-                .bottom_1()
-                .rounded(theme().radius)
-                .bg(move || theme().background)
-        })
+    tab_group("添加账号方式")
         .child(item(Tab::Oauth, "网页授权"))
         .child(item(Tab::Token, "手动 Token"))
         .child(item(Tab::Import, "本机导入"))
@@ -109,7 +91,7 @@ fn oauth_panel() -> impl IntoElement {
         .child(
             text("在浏览器中完成 Google 授权，回调后自动添加，并立即读取额度。")
                 .text_xs()
-                .text_color(move || theme().muted_foreground),
+                .text_color(move || text_color_role(TextRole::Secondary)),
         )
         .child(
             view().flex_row().child(action_busy(
@@ -127,7 +109,7 @@ fn token_panel(tokens: Signal<String>) -> impl IntoElement {
         .child(
             text("粘贴 refresh_token，或 JSON 数组（取其中的 refresh_token 字段）。可以一次粘贴多个。")
                 .text_xs()
-                .text_color(move || theme().muted_foreground),
+                .text_color(move || text_color_role(TextRole::Secondary)),
         )
         .child(
             textarea(
@@ -164,7 +146,7 @@ fn import_panel() -> impl IntoElement {
         .child(
             text("读取本机已登录 Antigravity 的 state.vscdb，用其中的 refresh_token 添加账号。")
                 .text_xs()
-                .text_color(move || theme().muted_foreground),
+                .text_color(move || text_color_role(TextRole::Secondary)),
         )
         .child(
             view().flex_row().child(action_busy(

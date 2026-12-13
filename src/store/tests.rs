@@ -449,3 +449,69 @@ fn merge_quota_models_preserves_unexpired_resets_and_drops_expired_on_refresh() 
         Some("2026-12-03T00:00:00Z")
     );
 }
+
+#[test]
+fn wonton_keymap_registry_defaults_reject_f11_detect_conflicts_and_roundtrip_json() {
+    use bento::keymap::{
+        actions, KeymapRebindError, PersistedKeymap, ShortcutValidationError,
+    };
+    use nsh_core::platform::Os;
+
+    let mut reg = super::keymap::build_wonton_keymap_registry();
+    let os = Os::Windows;
+
+    assert_eq!(reg.effective_shortcut(actions::APP_SETTINGS), Some("mod+,"));
+    assert_eq!(reg.effective_shortcut(actions::SEARCH_FOCUS), Some("mod+f"));
+    assert_eq!(reg.effective_shortcut(actions::APP_REFRESH), Some("mod+r"));
+    assert_eq!(
+        reg.effective_shortcut(actions::NAVIGATION_BACK),
+        Some("alt+left")
+    );
+    assert_eq!(
+        reg.effective_shortcut(actions::WINDOW_FULLSCREEN),
+        Some("alt+enter")
+    );
+
+    assert!(matches!(
+        reg.rebind(actions::WINDOW_FULLSCREEN, "F11", os),
+        Err(KeymapRebindError::Validation(
+            ShortcutValidationError::Reserved { .. }
+        ))
+    ));
+
+    assert!(matches!(
+        reg.rebind(actions::SEARCH_FOCUS, "ctrl+,", os),
+        Err(KeymapRebindError::Conflict {
+            ref existing_action_id,
+            ..
+        }) if existing_action_id == actions::APP_SETTINGS
+    ));
+
+    let displaced = reg
+        .rebind_replacing_conflicts(actions::SEARCH_FOCUS, "ctrl+,", os)
+        .expect("replace conflict");
+    assert_eq!(displaced, vec![actions::APP_SETTINGS.to_owned()]);
+    assert_eq!(reg.effective_shortcut(actions::APP_SETTINGS), None);
+    assert_eq!(reg.effective_shortcut(actions::SEARCH_FOCUS), Some("ctrl+,"));
+
+    let json = reg.to_persisted().to_json_string().expect("serialize keymap");
+    let mut restored = super::keymap::build_wonton_keymap_registry();
+    let parsed = PersistedKeymap::from_json_str(&json).expect("parse keymap");
+    restored.apply_persisted(&parsed, os);
+    assert_eq!(restored.effective_shortcut(actions::APP_SETTINGS), None);
+    assert_eq!(
+        restored.effective_shortcut(actions::SEARCH_FOCUS),
+        Some("ctrl+,")
+    );
+
+    restored.reset_action(actions::APP_SETTINGS).unwrap();
+    assert_eq!(
+        restored.effective_shortcut(actions::APP_SETTINGS),
+        Some("mod+,")
+    );
+    restored.reset_all();
+    assert_eq!(
+        restored.effective_shortcut(actions::SEARCH_FOCUS),
+        Some("mod+f")
+    );
+}

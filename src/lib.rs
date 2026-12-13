@@ -8,6 +8,7 @@ mod google;
 mod launch;
 mod launch_args_dialog;
 mod localdb;
+mod settings_dialog;
 mod shell;
 mod store;
 mod ui;
@@ -33,7 +34,11 @@ fn native(registry: &mut Registry) {
     registry.register::<App>();
 }
 
-fn app_root(test_autostart: Option<bool>, test_silent: Option<bool>) -> impl IntoElement {
+fn app_root(
+    test_autostart: Option<bool>,
+    test_silent: Option<bool>,
+    enable_test_hooks: bool,
+) -> impl IntoElement {
     if let Some(silent) = test_silent {
         bento::shell::set_silent_launch_for_test(silent);
     }
@@ -44,7 +49,43 @@ fn app_root(test_autostart: Option<bool>, test_silent: Option<bool>) -> impl Int
         }
         None => store::load(),
     }
-    bento::shell::desktop_window(APP_META.name, 720.0, 560.0, 48.0, || {
+    bento::shell::desktop_window(APP_META.name, 720.0, 560.0, 48.0, move || {
+        if enable_test_hooks {
+            let opts = KeyOptions {
+                scope: KeyScope::Window,
+                when: nsh_core::keymap::When::Always,
+                ..Default::default()
+            };
+            on_key_with("ctrl+alt+1", opts.clone(), |_| {
+                store::apply_quota_update_for_test(
+                    "alpha@wonton.test",
+                    0.08,
+                    Some(0.42),
+                    None,
+                    None,
+                );
+                store::apply_quota_update_for_test(
+                    "beta@wonton.test",
+                    0.63,
+                    Some(0.81),
+                    None,
+                    None,
+                );
+            });
+            on_key_with("ctrl+alt+2", opts.clone(), |_| {
+                store::apply_quota_update_for_test(
+                    "gamma@wonton.test",
+                    0.5,
+                    Some(0.5),
+                    None,
+                    Some("网络超时"),
+                );
+            });
+            on_key_with("ctrl+alt+3", opts, |_| {
+                let next = !bento::motion::simulated_reduce_motion();
+                bento::motion::set_simulated_reduce_motion(next);
+            });
+        }
         view()
             .flex_1()
             .bg(move || theme().background)
@@ -58,19 +99,25 @@ fn app_root(test_autostart: Option<bool>, test_silent: Option<bool>) -> impl Int
 /// accounts are read once, before the screen is built.
 #[component]
 pub fn App() -> impl IntoElement {
-    app_root(None, None)
+    app_root(None, None, false)
 }
 
 #[doc(hidden)]
 #[component]
 pub fn TestApp() -> impl IntoElement {
-    app_root(Some(false), Some(false))
+    app_root(Some(false), Some(false), false)
 }
 
 #[doc(hidden)]
 #[component]
 pub fn SilentTestApp() -> impl IntoElement {
-    app_root(Some(false), Some(true))
+    app_root(Some(false), Some(true), false)
+}
+
+#[doc(hidden)]
+#[component]
+pub fn M4HarnessApp() -> impl IntoElement {
+    app_root(Some(false), Some(false), true)
 }
 
 #[doc(hidden)]
@@ -96,4 +143,23 @@ pub fn seed_storage_entry_with_proxy_for_test(
         proxy_port,
         last_used_email,
     )
+}
+
+#[doc(hidden)]
+pub fn simulate_quota_update_for_test(
+    email: &str,
+    remaining: f32,
+    weekly_remaining: Option<f32>,
+    reset: Option<&str>,
+    error: Option<&str>,
+) {
+    store::apply_quota_update_for_test(email, remaining, weekly_remaining, reset, error);
+}
+
+#[doc(hidden)]
+pub fn account_emails_for_test() -> Vec<String> {
+    store::account_ids()
+        .into_iter()
+        .filter_map(|id| store::account_by_id(id).map(|a| a.email))
+        .collect()
 }
