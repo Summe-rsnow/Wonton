@@ -1,13 +1,12 @@
 //! Desktop Keymap registry, persistence (`wonton.keymap.v1`), and recording isolation.
 
 use bento::keymap::{
-    actions, DesktopKeymap, KeymapAction, KeymapRebindError, KeymapRegistry, KeymapScope,
-    PersistedKeymap,
+    DesktopKeymap, KeymapAction, KeymapRegistry, KeymapScope, PersistedKeymap, actions,
 };
 use nsh_core::prelude::*;
 use nsh_core::storage::Storage;
 
-use super::state::{set_notice, Tone};
+use super::state::{Tone, set_notice};
 
 const KEYMAP_STORAGE_KEY: &str = "wonton.keymap.v1";
 
@@ -87,43 +86,14 @@ fn persist_keymap() {
     }
 }
 
+/// Persists current desktop keymap overrides to local storage.
+pub(crate) fn persist_desktop_keymap() {
+    persist_keymap();
+}
+
 /// Returns the active platform-formatted shortcut label for `action_id` (reactively tracked).
 pub(crate) fn desktop_keymap_label(action_id: &str) -> Option<String> {
     desktop_keymap().display_label(action_id)
-}
-
-/// Validates and rebinds `action_id` to `new_shortcut`, persisting overrides on success.
-pub(crate) fn rebind_desktop_shortcut(
-    action_id: &str,
-    new_shortcut: &str,
-) -> Result<(), KeymapRebindError> {
-    desktop_keymap().rebind(action_id, new_shortcut)?;
-    persist_keymap();
-    Ok(())
-}
-
-/// Unbinds any conflicting overlapping-scope actions, binds `action_id`, and persists.
-pub(crate) fn replace_desktop_shortcut_conflicts(
-    action_id: &str,
-    new_shortcut: &str,
-) -> Result<Vec<String>, KeymapRebindError> {
-    let displaced = desktop_keymap().rebind_replacing_conflicts(action_id, new_shortcut)?;
-    persist_keymap();
-    Ok(displaced)
-}
-
-/// Explicitly unbinds `action_id` and persists.
-pub(crate) fn unbind_desktop_shortcut(action_id: &str) -> Result<(), KeymapRebindError> {
-    desktop_keymap().unbind(action_id)?;
-    persist_keymap();
-    Ok(())
-}
-
-/// Restores `action_id` to its default shortcut and persists.
-pub(crate) fn reset_desktop_shortcut(action_id: &str) -> Result<(), KeymapRebindError> {
-    desktop_keymap().reset_action(action_id)?;
-    persist_keymap();
-    Ok(())
 }
 
 /// Restores all desktop shortcuts to defaults and persists.

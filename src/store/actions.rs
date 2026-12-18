@@ -18,12 +18,12 @@ use ring::rand::{SecureRandom, SystemRandom};
 
 use super::quota::{access_token, refresh_account, set_token};
 use super::state::{
-    account_by_id, account_count, account_ids, busy, clear_notice, clear_selection,
-    clear_taskbar_progress, export_items, insert_account, is_account_refreshing, launch_args,
-    mark_last_used_account, proxy, proxy_testing, selected_account_ids, set_account_refreshing,
-    set_busy, set_import_progress, set_notice, set_proxy_testing, set_switching_account_id,
-    set_taskbar_progress, set_update_status, switching_account_id, update_checking,
-    ImportProgress, Tone,
+    ImportProgress, Tone, account_by_id, account_count, account_ids, busy, clear_notice,
+    clear_selection, clear_taskbar_progress, export_items, insert_account, is_account_refreshing,
+    launch_args, mark_last_used_account, proxy, proxy_testing, selected_account_ids,
+    set_account_refreshing, set_busy, set_import_progress, set_notice, set_proxy_testing,
+    set_switching_account_id, set_taskbar_progress, set_update_status, switching_account_id,
+    update_checking,
 };
 use crate::google::{self, ImportEntry, OAuthCallback};
 use crate::launch;
@@ -264,7 +264,8 @@ pub(crate) fn add_account_by_oauth() {
 /// The whole browser flow: listen, open, wait, exchange, read the e-mail.
 async fn login() -> Result<(String, u32), String> {
     let proxy = proxy();
-    let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("无法监听本地端口：{e}"))?;
+    let listener =
+        TcpListener::bind("127.0.0.1:0").map_err(|e| format!("无法监听本地端口：{e}"))?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let redirect_uri = format!("http://127.0.0.1:{port}/oauth-callback");
     let state = generate_oauth_state()?;
@@ -277,7 +278,10 @@ async fn login() -> Result<(String, u32), String> {
         .map_err(|e| e.to_string())??;
     let tokens = google::exchange_code(&code, &redirect_uri, proxy.clone()).await?;
     let email = google::email(&tokens.access_token, proxy).await?;
-    let refresh_token = tokens.refresh_token.clone().ok_or("Google 没有返回 refresh_token")?;
+    let refresh_token = tokens
+        .refresh_token
+        .clone()
+        .ok_or("Google 没有返回 refresh_token")?;
     let id = insert_account(&email, &refresh_token);
     set_token(id, tokens);
     Ok((email, id))
@@ -420,10 +424,11 @@ pub(crate) fn launch_target_app(target: launch::LaunchTarget) {
     }
     spawn(async move {
         let proxy_for_blocking = proxy_cfg.clone();
-        let result = blocking(move || launch::launch_target(target, &proxy_for_blocking, &args_cfg))
-            .await
-            .map_err(|e| e.to_string())
-            .and_then(|res| res);
+        let result =
+            blocking(move || launch::launch_target(target, &proxy_for_blocking, &args_cfg))
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|res| res);
         match result {
             Ok(pid) if proxy_cfg.enabled => set_notice(
                 format!(

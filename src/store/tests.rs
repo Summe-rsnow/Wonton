@@ -5,20 +5,20 @@ use bento::shell::{CloseBehavior, ThemeMode};
 use bento::testing::MemoryStorage;
 use nsh_core::element::Root;
 use nsh_core::storage::{StorageBackend, StorageChange};
-use nsh_core::{prelude::*, ApproxTextEngine, Core};
+use nsh_core::{ApproxTextEngine, Core, prelude::*};
 
 use super::crypto::{
-    decode_storage, encode_legacy_v1_for_test, encode_storage, ENCRYPTED_PREFIX_V2, STORAGE_KEY,
+    ENCRYPTED_PREFIX_V2, STORAGE_KEY, decode_storage, encode_legacy_v1_for_test, encode_storage,
 };
 use super::persistence::{
-    load, load_without_os_autostart, seed_storage_entry_with_last_used_for_test, Saved,
-    SavedAccount, SavedProxy,
+    Saved, SavedAccount, SavedProxy, load, load_without_os_autostart,
+    seed_storage_entry_with_last_used_for_test,
 };
 use super::quota::{is_dead_token, merge_quota_models};
 use super::state::{
-    account_card_view, account_count, filter_selected_account_ids, last_used_email,
-    mark_last_used_account, move_account_in_list, notice, remove_accounts,
-    remove_accounts_from_state, select_export_items, set_proxy, Account, State, Tone,
+    Account, State, Tone, account_card_view, account_count, filter_selected_account_ids,
+    last_used_email, mark_last_used_account, move_account_in_list, notice, remove_accounts,
+    remove_accounts_from_state, select_export_items, set_proxy,
 };
 use crate::google::{AccountTier, ModelQuota};
 use crate::launch::{LaunchArgsConfig, ProxyConfig};
@@ -268,11 +268,7 @@ fn selected_account_ids_and_batch_remove_preserve_order_and_clean_selection() {
         expires_at: 0,
     };
     let mut state = State {
-        accounts: vec![
-            make(1, "a@b.c"),
-            make(2, "d@e.f"),
-            make(3, "g@h.i"),
-        ],
+        accounts: vec![make(1, "a@b.c"), make(2, "d@e.f"), make(3, "g@h.i")],
         next_id: 4,
         selected_ids: vec![3, 999, 1],
         refreshing_ids: vec![1, 2],
@@ -452,9 +448,7 @@ fn merge_quota_models_preserves_unexpired_resets_and_drops_expired_on_refresh() 
 
 #[test]
 fn wonton_keymap_registry_defaults_reject_f11_detect_conflicts_and_roundtrip_json() {
-    use bento::keymap::{
-        actions, KeymapRebindError, PersistedKeymap, ShortcutValidationError,
-    };
+    use bento::keymap::{KeymapRebindError, PersistedKeymap, ShortcutValidationError, actions};
     use nsh_core::platform::Os;
 
     let mut reg = super::keymap::build_wonton_keymap_registry();
@@ -492,9 +486,15 @@ fn wonton_keymap_registry_defaults_reject_f11_detect_conflicts_and_roundtrip_jso
         .expect("replace conflict");
     assert_eq!(displaced, vec![actions::APP_SETTINGS.to_owned()]);
     assert_eq!(reg.effective_shortcut(actions::APP_SETTINGS), None);
-    assert_eq!(reg.effective_shortcut(actions::SEARCH_FOCUS), Some("ctrl+,"));
+    assert_eq!(
+        reg.effective_shortcut(actions::SEARCH_FOCUS),
+        Some("ctrl+,")
+    );
 
-    let json = reg.to_persisted().to_json_string().expect("serialize keymap");
+    let json = reg
+        .to_persisted()
+        .to_json_string()
+        .expect("serialize keymap");
     let mut restored = super::keymap::build_wonton_keymap_registry();
     let parsed = PersistedKeymap::from_json_str(&json).expect("parse keymap");
     restored.apply_persisted(&parsed, os);

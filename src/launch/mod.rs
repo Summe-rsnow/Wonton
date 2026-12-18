@@ -13,7 +13,7 @@ mod process;
 mod tests;
 
 pub use config::{
-    append_launch_arg_if_missing, parse_launch_args, LaunchArgsConfig, LaunchOutcome, LaunchTarget,
-    ProxyConfig, SwitchCredentials, TargetLaunchArgs, DEFAULT_GUI_LAUNCH_ARGS,
+    DEFAULT_GUI_LAUNCH_ARGS, LaunchArgsConfig, LaunchOutcome, LaunchTarget, ProxyConfig,
+    SwitchCredentials, TargetLaunchArgs, append_launch_arg_if_missing, parse_launch_args,
 };
 pub use process::{launch_target, switch_and_launch};

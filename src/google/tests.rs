@@ -1,8 +1,8 @@
 use super::http::{
-    cached_agent, cached_agent_count, is_retryable_io_error, probe_proxy_url, request,
-    MAX_CACHED_AGENTS, PROXY_PROBE_URL,
+    MAX_CACHED_AGENTS, PROXY_PROBE_URL, cached_agent, cached_agent_count, is_retryable_io_error,
+    probe_proxy_url, request,
 };
-use super::oauth::{parse_email, parse_tokens_body, TOKEN_URL, USERINFO_URL, USER_AGENT};
+use super::oauth::{TOKEN_URL, USER_AGENT, USERINFO_URL, parse_email, parse_tokens_body};
 use super::quota_parse::{parse_code_assist, parse_quota, parse_quota_summary};
 use super::quota_summary::{
     aggregate_bucket, build_account_quotas, build_account_quotas_at, pick_min_window,
@@ -50,13 +50,15 @@ fn reads_the_callback_and_oauth_errors() {
         })
     );
     assert_eq!(callback_query("GET /favicon.ico HTTP/1.1"), None);
-    assert_eq!(callback_query("GET /oauth-callback?state=xyz HTTP/1.1"), None);
+    assert_eq!(
+        callback_query("GET /oauth-callback?state=xyz HTTP/1.1"),
+        None
+    );
 }
 
 #[test]
 fn reads_tokens_from_a_json_array_or_plain_text() {
-    let json =
-        r#"[{"refresh_token":"1//0gAAA"},{"refresh_token":"1//0gBBB"},{"refresh_token":"1//0gAAA"}]"#;
+    let json = r#"[{"refresh_token":"1//0gAAA"},{"refresh_token":"1//0gBBB"},{"refresh_token":"1//0gAAA"}]"#;
     assert_eq!(parse_tokens(json), vec!["1//0gAAA", "1//0gBBB"]);
     let text = "first 1//0gCCCCCCCCCCCCCCCCCCCCCCC then 1//0gDDDDDDDDDDDDDDDDDDDDDDD";
     assert_eq!(
@@ -127,7 +129,10 @@ fn parses_all_antigravity_manager_import_shapes_and_exports_json() {
     );
 
     let wrapped_array = r#"{"accounts":[{"email":"a@b.c","refresh_token":"1//token_a"}]}"#;
-    assert_eq!(parse_import_entries(wrapped_array).expect("wrapped").len(), 1);
+    assert_eq!(
+        parse_import_entries(wrapped_array).expect("wrapped").len(),
+        1
+    );
 
     let wrapped_map = r#"{"accounts":{"id1":{"email":"b@c.d","refresh_token":"1//token_b"}}}"#;
     assert_eq!(parse_import_entries(wrapped_map).expect("map").len(), 1);
@@ -136,7 +141,10 @@ fn parses_all_antigravity_manager_import_shapes_and_exports_json() {
     assert_eq!(parse_import_entries(top_map).expect("top map").len(), 1);
 
     let single_object = "\u{feff}{\"email\":\"d@e.f\",\"refresh_token\":\"1//token_d\"}";
-    assert_eq!(parse_import_entries(single_object).expect("single").len(), 1);
+    assert_eq!(
+        parse_import_entries(single_object).expect("single").len(),
+        1
+    );
 
     assert!(parse_import_entries("[]").is_err());
     assert!(parse_import_entries("{bad").is_err());
@@ -192,8 +200,7 @@ fn summarizes_many_model_variants_into_core_quotas() {
 
 #[test]
 fn parses_tier_summary_groups_and_argon_eligibility() {
-    let code_assist_ultra =
-        r#"{"cloudaicompanionProject":"proj-1","paidTier":{"id":"g1-ultra-tier","name":"Google AI Ultra"}}"#;
+    let code_assist_ultra = r#"{"cloudaicompanionProject":"proj-1","paidTier":{"id":"g1-ultra-tier","name":"Google AI Ultra"}}"#;
     let (pid, tier) = parse_code_assist(code_assist_ultra);
     assert_eq!(pid.as_deref(), Some("proj-1"));
     assert_eq!(tier, Some(AccountTier::Ultra));
@@ -203,7 +210,10 @@ fn parses_tier_summary_groups_and_argon_eligibility() {
 
     let code_assist_free =
         r#"{"currentTier":{"id":"free-tier","name":"Antigravity Starter Quota"}}"#;
-    assert_eq!(parse_code_assist(code_assist_free).1, Some(AccountTier::Free));
+    assert_eq!(
+        parse_code_assist(code_assist_free).1,
+        Some(AccountTier::Free)
+    );
 
     let summary_json = r#"{
         "groups": [
@@ -231,10 +241,14 @@ fn parses_tier_summary_groups_and_argon_eligibility() {
             "gpt-oss-120b-medium": {"displayName":"GPT-OSS 120B (Medium)","quotaInfo":{"remainingFraction":0.7}}
         }
     }"#;
-    let pro_with_argon =
-        build_account_quotas(models_json, Some(&groups), Some(AccountTier::Pro)).expect("pro argon");
+    let pro_with_argon = build_account_quotas(models_json, Some(&groups), Some(AccountTier::Pro))
+        .expect("pro argon");
     assert_eq!(pro_with_argon.tier, Some(AccountTier::Pro));
-    let names: Vec<&str> = pro_with_argon.models.iter().map(|m| m.name.as_str()).collect();
+    let names: Vec<&str> = pro_with_argon
+        .models
+        .iter()
+        .map(|m| m.name.as_str())
+        .collect();
     assert_eq!(names, vec!["Gemini", "Claude 5.5 / GPT", "Gemini Argon"]);
     assert!((pro_with_argon.models[0].remaining - 0.85).abs() < 1e-4);
     assert_eq!(pro_with_argon.models[0].weekly_remaining, Some(0.95));
@@ -256,7 +270,10 @@ fn parses_tier_summary_groups_and_argon_eligibility() {
         build_account_quotas(models_json, Some(no_argon_groups), Some(AccountTier::Ultra))
             .expect("ultra");
     let ultra_names: Vec<&str> = ultra_res.models.iter().map(|m| m.name.as_str()).collect();
-    assert_eq!(ultra_names, vec!["Gemini", "Claude 5.5 / GPT", "Gemini Argon"]);
+    assert_eq!(
+        ultra_names,
+        vec!["Gemini", "Claude 5.5 / GPT", "Gemini Argon"]
+    );
     assert!((ultra_res.models[2].remaining - 0.95).abs() < 1e-4);
     assert_eq!(ultra_res.models[2].weekly_remaining, Some(0.95));
     assert!(ultra_res.models[2].is_weekly_only);
@@ -268,9 +285,12 @@ fn parses_tier_summary_groups_and_argon_eligibility() {
             "claude-opus-4-6-thinking": {"displayName":"Claude Opus 4.6 (Thinking)","quotaInfo":{"remainingFraction":0.7}}
         }
     }"#;
-    let retired_res =
-        build_account_quotas(retired_only_models, Some(no_argon_groups), Some(AccountTier::Pro))
-            .expect("retired claude omitted");
+    let retired_res = build_account_quotas(
+        retired_only_models,
+        Some(no_argon_groups),
+        Some(AccountTier::Pro),
+    )
+    .expect("retired claude omitted");
     let retired_names: Vec<&str> = retired_res.models.iter().map(|m| m.name.as_str()).collect();
     assert_eq!(retired_names, vec!["Gemini"]);
 
@@ -334,7 +354,10 @@ fn parses_tier_summary_groups_and_argon_eligibility() {
         weekly_reset: None,
         is_weekly_only: false,
     }];
-    assert_eq!(summarize_quotas(&legacy_persisted)[0].name, "Claude 5.5 / GPT");
+    assert_eq!(
+        summarize_quotas(&legacy_persisted)[0].name,
+        "Claude 5.5 / GPT"
+    );
 
     let legacy_46_only = vec![ModelQuota {
         name: "Claude 4.6 / GPT".to_owned(),
@@ -423,7 +446,11 @@ fn summary_omits_reset_time_at_100_percent_falls_back_to_matching_model_reset_wi
     }"#;
     let res = build_account_quotas_at(models_both, Some(&groups), Some(AccountTier::Pro), now_ms)
         .expect("both fallbacks");
-    let claude = res.models.iter().find(|m| m.name == "Claude 5.5 / GPT").expect("claude");
+    let claude = res
+        .models
+        .iter()
+        .find(|m| m.name == "Claude 5.5 / GPT")
+        .expect("claude");
     assert!((claude.remaining - 1.0).abs() < 1e-4);
     assert_eq!(claude.reset.as_deref(), Some("2026-11-25T13:00:00Z"));
     assert_eq!(claude.weekly_remaining, Some(1.0));
@@ -441,9 +468,16 @@ fn summary_omits_reset_time_at_100_percent_falls_back_to_matching_model_reset_wi
         now_ms,
     )
     .expect("weekly fallback only");
-    let claude_w = res_w.models.iter().find(|m| m.name == "Claude 5.5").expect("claude");
+    let claude_w = res_w
+        .models
+        .iter()
+        .find(|m| m.name == "Claude 5.5")
+        .expect("claude");
     assert_eq!(claude_w.reset, None);
-    assert_eq!(claude_w.weekly_reset.as_deref(), Some("2026-12-01T10:00:00Z"));
+    assert_eq!(
+        claude_w.weekly_reset.as_deref(),
+        Some("2026-12-01T10:00:00Z")
+    );
 
     let models_5h_only = r#"{
         "models": {
@@ -457,7 +491,11 @@ fn summary_omits_reset_time_at_100_percent_falls_back_to_matching_model_reset_wi
         now_ms,
     )
     .expect("5h fallback only");
-    let claude_5h = res_5h.models.iter().find(|m| m.name == "Claude 5.5").expect("claude");
+    let claude_5h = res_5h
+        .models
+        .iter()
+        .find(|m| m.name == "Claude 5.5")
+        .expect("claude");
     assert_eq!(claude_5h.reset.as_deref(), Some("2026-11-25T14:30:00Z"));
     assert_eq!(claude_5h.weekly_reset, None);
 }
@@ -545,9 +583,14 @@ mod proxy_request_tests {
             host: "127.0.0.1".to_owned(),
             port: 9,
         };
-        let (status, body) =
-            request("GET", &format!("http://127.0.0.1:{port}/health"), &[], None, &proxy)
-                .expect("direct request should bypass dead proxy");
+        let (status, body) = request(
+            "GET",
+            &format!("http://127.0.0.1:{port}/health"),
+            &[],
+            None,
+            &proxy,
+        )
+        .expect("direct request should bypass dead proxy");
         server.join().unwrap();
         assert_eq!(status, 200);
         assert_eq!(body, "ok");
@@ -637,7 +680,10 @@ mod proxy_request_tests {
         assert!(probe_proxy_url(PROXY_PROBE_URL, &proxy).is_err());
         server.join().unwrap();
         let request_line = seen.lock().unwrap().clone();
-        assert!(request_line.contains("CONNECT www.gstatic.com:443"), "{request_line}");
+        assert!(
+            request_line.contains("CONNECT www.gstatic.com:443"),
+            "{request_line}"
+        );
     }
 
     #[test]
@@ -653,7 +699,10 @@ mod proxy_request_tests {
             "POST",
             TOKEN_URL,
             &[
-                ("Content-Type".to_owned(), "application/x-www-form-urlencoded".to_owned()),
+                (
+                    "Content-Type".to_owned(),
+                    "application/x-www-form-urlencoded".to_owned(),
+                ),
                 ("User-Agent".to_owned(), USER_AGENT.to_owned()),
             ],
             Some("grant_type=refresh_token"),

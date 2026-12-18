@@ -8,7 +8,7 @@ use nsh_engine::{EngineConfig, Root};
 use nsh_testing::Headless;
 
 use crate::google::{AccountTier, ModelQuota};
-use crate::store::{seed_storage_entry_for_test, ThemeMode};
+use crate::store::{ThemeMode, seed_storage_entry_for_test};
 
 const GONE: Duration = Duration::from_secs(5);
 
@@ -46,12 +46,14 @@ fn selecting_accounts_updates_refresh_button_and_allows_batch_delete() {
     assert!(!app.screen().matches("role:button[刷新选中账号]").unwrap());
 
     app.press("role:checkbox[选择 a@b.c]").unwrap();
-    app.wait_for("已选 1/3 个（导出 / 刷新 / 删除仅含所选）").unwrap();
+    app.wait_for("已选 1/3 个（导出 / 刷新 / 删除仅含所选）")
+        .unwrap();
     assert!(app.screen().matches("role:button[刷新选中账号]").unwrap());
     assert!(!app.screen().matches("role:button[全部刷新]").unwrap());
 
     app.press("role:checkbox[选择 d@e.f]").unwrap();
-    app.wait_for("已选 2/3 个（导出 / 刷新 / 删除仅含所选）").unwrap();
+    app.wait_for("已选 2/3 个（导出 / 刷新 / 删除仅含所选）")
+        .unwrap();
 
     app.press("role:button[删除]").unwrap();
     app.wait_for("确认删除 2 个账号").unwrap();
@@ -97,10 +99,12 @@ fn tray_menu_stays_stable_across_busy_flips_and_taskbar_progress_updates_main_wi
 
     let mut core = Core::new(ApproxTextEngine, size(px(860.0), px(640.0)));
     core.set_components(nsh_base::registry());
-    let mut env = Environment::default();
-    env.os = Os::Windows;
-    env.idiom = Idiom::Desktop;
-    env.window = size(px(860.0), px(640.0));
+    let env = Environment {
+        os: Os::Windows,
+        idiom: Idiom::Desktop,
+        window: size(px(860.0), px(640.0)),
+        ..Default::default()
+    };
     core.set_environment(env);
 
     core.mount_root(&CoreRoot::of::<TrayAndProgressDriver>());
@@ -146,7 +150,11 @@ fn tray_menu_stays_stable_across_busy_flips_and_taskbar_progress_updates_main_wi
         })
         .expect("expected OpenWindow for main");
 
-    assert_eq!(tray_cmds(&batch), 1, "initial mount should install tray once");
+    assert_eq!(
+        tray_cmds(&batch),
+        1,
+        "initial mount should install tray once"
+    );
 
     let flip_id = find_tid(&batch, "flip-busy");
     let set_prog_id = find_tid(&batch, "set-prog");
@@ -241,10 +249,12 @@ fn silent_startup_hides_window_keeps_tray_and_proxy_and_restores_on_tray_or_reop
     let setup = |backend: std::sync::Arc<MemoryStorage>| {
         let mut core = Core::new(ApproxTextEngine, size(px(860.0), px(640.0)));
         core.set_components(nsh_base::registry());
-        let mut env = Environment::default();
-        env.os = Os::Windows;
-        env.idiom = Idiom::Desktop;
-        env.window = size(px(860.0), px(640.0));
+        let env = Environment {
+            os: Os::Windows,
+            idiom: Idiom::Desktop,
+            window: size(px(860.0), px(640.0)),
+            ..Default::default()
+        };
         core.set_environment(env);
         core.set_storage(Some(backend));
         core

@@ -7,7 +7,7 @@ use bento::shell::{
 use nsh_core::prelude::*;
 
 use crate::store;
-use crate::ui::{icon_action_with_tip, icons, text_color_role, IconKind, TextRole};
+use crate::ui::{IconKind, TextRole, icon_action_with_tip, icons, text_color_role};
 
 pub(super) fn header(
     about_dialog_open: Signal<bool>,

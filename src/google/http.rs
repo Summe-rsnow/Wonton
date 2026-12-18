@@ -5,10 +5,10 @@ use std::time::Duration;
 
 use nsh_core::prelude::*;
 
+use super::AccountQuotaSnapshot;
 use super::oauth::USER_AGENT;
 use super::quota_parse::{parse_code_assist, parse_quota_summary};
 use super::quota_summary::build_account_quotas;
-use super::AccountQuotaSnapshot;
 use crate::launch::ProxyConfig;
 
 const QUOTA_HOSTS: [&str; 3] = [
@@ -87,10 +87,7 @@ fn post_cloudcode_sync(
 
 /// Fetches the account's tier (`loadCodeAssist`), grouped summary
 /// (`retrieveUserQuotaSummary`), and model quotas (`fetchAvailableModels`).
-pub async fn quota(
-    access_token: &str,
-    proxy: ProxyConfig,
-) -> Result<AccountQuotaSnapshot, String> {
+pub async fn quota(access_token: &str, proxy: ProxyConfig) -> Result<AccountQuotaSnapshot, String> {
     let token = access_token.to_owned();
     blocking(move || {
         let (project_id, detected_tier) = match post_cloudcode_sync(
@@ -304,9 +301,10 @@ pub(super) fn request(
                 .map(|text| (status, text))
                 .map_err(|e| format!("读取响应失败：{e}"))
         }
-        Err(error) if proxy.enabled => {
-            Err(format!("经代理 {proxy} 请求失败：{error}", proxy = proxy.url()))
-        }
+        Err(error) if proxy.enabled => Err(format!(
+            "经代理 {proxy} 请求失败：{error}",
+            proxy = proxy.url()
+        )),
         Err(error) => Err(format!("直接请求失败：{error}")),
     }
 }

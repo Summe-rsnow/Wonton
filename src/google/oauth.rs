@@ -163,13 +163,19 @@ pub fn parse_import_entries(input: &str) -> Result<Vec<ImportEntry>, String> {
             continue;
         };
         let email = extract_email_hint(item);
-        if let Some(existing) = entries.iter_mut().find(|entry| entry.refresh_token == token) {
+        if let Some(existing) = entries
+            .iter_mut()
+            .find(|entry| entry.refresh_token == token)
+        {
             if existing.email.is_none() {
                 existing.email = email;
             }
             continue;
         }
-        entries.push(ImportEntry { email, refresh_token: token });
+        entries.push(ImportEntry {
+            email,
+            refresh_token: token,
+        });
     }
 
     if entries.is_empty() {
@@ -210,7 +216,10 @@ pub(super) fn parse_tokens_body(body: &str) -> Result<Tokens, String> {
         .and_then(Value::as_str)
         .ok_or_else(|| "响应里没有 access_token".to_owned())?
         .to_owned();
-    let expires_in = root.get("expires_in").and_then(Value::as_i64).unwrap_or(3600);
+    let expires_in = root
+        .get("expires_in")
+        .and_then(Value::as_i64)
+        .unwrap_or(3600);
     Ok(Tokens {
         access_token,
         refresh_token: root
@@ -277,7 +286,14 @@ pub async fn refresh(refresh_token: &str, proxy: ProxyConfig) -> Result<Tokens, 
     .map(|(key, value)| format!("{key}={}", percent_encode(value)))
     .collect::<Vec<_>>()
     .join("&");
-    let (status, text) = send("POST", TOKEN_URL.to_owned(), FORM_HEADERS, Some(body), proxy).await?;
+    let (status, text) = send(
+        "POST",
+        TOKEN_URL.to_owned(),
+        FORM_HEADERS,
+        Some(body),
+        proxy,
+    )
+    .await?;
     if !(200..300).contains(&status) {
         return Err(format!("续期失败：HTTP {status} {text}"));
     }
@@ -301,7 +317,10 @@ pub async fn refresh_with_rate_retry(
 /// The account's e-mail address.
 pub async fn email(access_token: &str, proxy: ProxyConfig) -> Result<String, String> {
     let authorization = format!("Bearer {access_token}");
-    let headers = [("Authorization", authorization.as_str()), ("User-Agent", USER_AGENT)];
+    let headers = [
+        ("Authorization", authorization.as_str()),
+        ("User-Agent", USER_AGENT),
+    ];
     let (status, text) = send("GET", USERINFO_URL.to_owned(), &headers, None, proxy).await?;
     if !(200..300).contains(&status) {
         return Err(format!("读取账号信息失败：HTTP {status}"));

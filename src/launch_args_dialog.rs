@@ -5,13 +5,13 @@
 use nsh_core::prelude::*;
 
 use crate::launch::{
-    append_launch_arg_if_missing, parse_launch_args, LaunchArgsConfig, LaunchTarget,
-    TargetLaunchArgs, DEFAULT_GUI_LAUNCH_ARGS,
+    DEFAULT_GUI_LAUNCH_ARGS, LaunchArgsConfig, LaunchTarget, TargetLaunchArgs,
+    append_launch_arg_if_missing, parse_launch_args,
 };
 use crate::store::{self, Tone};
 use crate::ui::{
-    action, action_sm_disabled, modal_dialog, section_header, styled_tab, tab_group,
-    text_color_role, textarea, toggle_switch, ButtonKind, TextRole, ValueTone,
+    ButtonKind, TextRole, ValueTone, action, action_sm_disabled, modal_dialog, section_header,
+    styled_tab, tab_group, text_color_role, textarea, toggle_switch,
 };
 
 /// What the dialog reports: the user asked to close it.
@@ -192,7 +192,11 @@ pub(crate) fn LaunchArgsDialog(cx: Scope<LaunchArgsDialogEvent>) -> impl IntoEle
 
 fn tab_row(current: Signal<TargetTab>) -> impl IntoElement {
     let item = move |value: TargetTab, label: &'static str| {
-        styled_tab(label, move || current.get() == value, move || current.set(value))
+        styled_tab(
+            label,
+            move || current.get() == value,
+            move || current.set(value),
+        )
     };
     tab_group("客户端启动目标")
         .child(item(TargetTab::Classic, "经典版"))
@@ -276,7 +280,11 @@ fn target_panel(
                             format!("已启用，但当前未填写 {} 的启动参数", target.label())
                         }
                         Ok(list) => {
-                            format!("已启用，启动 {} 时将附加 {} 个参数", target.label(), list.len())
+                            format!(
+                                "已启用，启动 {} 时将附加 {} 个参数",
+                                target.label(),
+                                list.len()
+                            )
                         }
                     }
                 })

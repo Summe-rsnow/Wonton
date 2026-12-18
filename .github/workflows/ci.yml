@@ -6,37 +6,11 @@ on:
   pull_request:
 
 jobs:
-  check-and-test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Guard against local path overrides and [patch]
-        shell: pwsh
-        run: |
-          if (Select-String -Path Cargo.toml -Pattern '^\s*\[patch\.') {
-            throw "Cargo.toml contains an uncommented [patch.*] section; disable local overrides before committing."
-          }
-          if (Select-String -Path Cargo.toml -Pattern '^[ \t]*(bento|mochi)\s*=\s*\{[^}]*\bpath\s*=' -Quiet) {
-            throw "Cargo.toml contains an uncommented local path dependency for bento/mochi; disable local overrides before committing."
-          }
-
-      - name: Install Linux dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pkg-config libgtk-4-dev libglib2.0-dev librsvg2-dev
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Check all targets
-        run: cargo check --all-targets
-
-      - name: Run unit and headless UI tests
-        run: cargo test
+  ci:
+    uses: Summe-rsnow/Bento/.github/workflows/reusable-ci.yml@v2.1.4
+    with:
+      run-linux: false
+      run-windows: true
+      run-android: false
+      run-fmt: true
+      run-clippy: true

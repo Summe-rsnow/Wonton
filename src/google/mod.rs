@@ -12,13 +12,13 @@ mod tests;
 
 use serde::{Deserialize, Serialize};
 
+pub use http::{quota, test_proxy};
 pub use oauth::{
     auth_url, callback_query, email, exchange_code, format_export_json, parse_import_entries,
     parse_tokens, refresh, refresh_with_rate_retry,
 };
 pub(crate) use quota_summary::same_quota_bucket;
 pub use quota_summary::summarize_quotas;
-pub use http::{quota, test_proxy};
 
 /// A Google token response.
 #[derive(Debug, Clone, PartialEq)]
@@ -31,8 +31,14 @@ pub struct Tokens {
 /// Parsed query from the local OAuth callback endpoint.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OAuthCallback {
-    Code { code: String, state: Option<String> },
-    Error { error: String, state: Option<String> },
+    Code {
+        code: String,
+        state: Option<String>,
+    },
+    Error {
+        error: String,
+        state: Option<String>,
+    },
 }
 
 /// One quota pool's remaining quota, supporting both 5H and weekly windows.

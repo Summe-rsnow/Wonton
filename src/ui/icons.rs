@@ -4,8 +4,8 @@ use nsh_core::element::ImageSrc;
 use nsh_core::prelude::*;
 
 pub(crate) use bento::ui::icons::{
-    svg_icon, ACTIVITY, ALERT_TRIANGLE, CLOSE, CODE_IDE, DOWNLOAD, GRIP, KEYBOARD, LAYERS, PLUS,
-    REFRESH, ROCKET, SAVE, SEARCH, SETTINGS, SLIDERS, TERMINAL, TRASH, UPLOAD,
+    ACTIVITY, ALERT_TRIANGLE, CLOSE, CODE_IDE, DOWNLOAD, GRIP, KEYBOARD, LAYERS, PLUS, REFRESH,
+    ROCKET, SAVE, SEARCH, SETTINGS, SLIDERS, TERMINAL, TRASH, UPLOAD, svg_icon,
 };
 
 pub(crate) const BRAND_MARK: &str = include_str!("../../assets/logo-mark.svg");

@@ -56,7 +56,7 @@ fn app_root(
                 when: nsh_core::keymap::When::Always,
                 ..Default::default()
             };
-            on_key_with("ctrl+alt+1", opts.clone(), |_| {
+            on_key_with("ctrl+alt+1", opts, |_| {
                 store::apply_quota_update_for_test(
                     "alpha@wonton.test",
                     0.08,
@@ -72,7 +72,7 @@ fn app_root(
                     None,
                 );
             });
-            on_key_with("ctrl+alt+2", opts.clone(), |_| {
+            on_key_with("ctrl+alt+2", opts, |_| {
                 store::apply_quota_update_for_test(
                     "gamma@wonton.test",
                     0.5,

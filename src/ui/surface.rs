@@ -1,13 +1,13 @@
 //! Wonton-specific surface widgets (`tier_badge`, `tab_group`, `styled_tab`)
 //! built on Bento 2.0 semantic roles and Motion 2.0 presets.
 
-use bento::motion::{effective_duration_for, effective_scale, MotionToken, PRESS_SCALE};
+use bento::motion::{MotionToken, PRESS_SCALE, effective_duration_for, effective_scale};
 use bento::ui::{
-    border_color, concentric_radius, focus_ring, icon_action_with_tip, icons, radius_tier,
-    surface_color, text_color_role, BorderRole, IconKind, RadiusTier, SurfaceRole, TextRole,
-    ValueTone,
+    BorderRole, IconKind, RadiusTier, SurfaceRole, TextRole, ValueTone, border_color,
+    concentric_radius, focus_ring, icon_action_with_tip, icons, radius_tier, surface_color,
+    text_color_role,
 };
-use nsh_base::{input, tab, tabs, theme, TabsElement};
+use nsh_base::{TabsElement, input, tab, tabs, theme};
 use nsh_core::prelude::*;
 
 /// A compact pill naming an account's subscription tier (`ULTRA`, `PRO`, `FREE`)
@@ -153,16 +153,19 @@ pub(crate) fn search_field_with_ref(
                 .flex_shrink_0()
                 .items_center()
                 .justify_center()
-                .child(when(move || !value().is_empty(), move || {
-                    let on_clear = std::rc::Rc::clone(&on_clear);
-                    icon_action_with_tip(
-                        IconKind::Subtle,
-                        icons::CLOSE,
-                        "清空筛选",
-                        "清空筛选",
-                        || false,
-                        move || on_clear(),
-                    )
-                })),
+                .child(when(
+                    move || !value().is_empty(),
+                    move || {
+                        let on_clear = std::rc::Rc::clone(&on_clear);
+                        icon_action_with_tip(
+                            IconKind::Subtle,
+                            icons::CLOSE,
+                            "清空筛选",
+                            "清空筛选",
+                            || false,
+                            move || on_clear(),
+                        )
+                    },
+                )),
         )
 }

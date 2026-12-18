@@ -276,7 +276,10 @@ fn collect_official_supported_ids(root: &Value) -> HashSet<String> {
             }
         }
     }
-    if let Some(images) = root.get("imageGenerationModelIds").and_then(Value::as_array) {
+    if let Some(images) = root
+        .get("imageGenerationModelIds")
+        .and_then(Value::as_array)
+    {
         for id in images.iter().filter_map(Value::as_str) {
             ids.insert(id.trim().to_lowercase());
         }

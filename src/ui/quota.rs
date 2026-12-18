@@ -1,8 +1,8 @@
 //! One quota pool on a single horizontal row (`5H` and `周` side by side, or `周` only for Argon / Free).
 //! Uses fixed-width `.tabular_nums()` numeric slots so live quota updates never resize cards.
 
-use bento::motion::{effective_duration_for, MotionToken};
-use bento::ui::{surface_color, text_color_role, SurfaceRole, TextRole, ValueTone};
+use bento::motion::{MotionToken, effective_duration_for};
+use bento::ui::{SurfaceRole, TextRole, ValueTone, surface_color, text_color_role};
 use nsh_base::progress;
 use nsh_core::prelude::*;
 
@@ -80,7 +80,10 @@ fn quota_window_segment(
     let percentage = move || format::percent(remaining());
     let reset_text = move || {
         let text = reset();
-        format::reset_label(Some(text.as_str()).filter(|text| !text.is_empty()), now_ms())
+        format::reset_label(
+            Some(text.as_str()).filter(|text| !text.is_empty()),
+            now_ms(),
+        )
     };
     view()
         .flex_1()

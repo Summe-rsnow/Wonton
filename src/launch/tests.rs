@@ -77,7 +77,11 @@ fn writes_credentials_with_cli_file_isolation_and_surfaces_errors() {
     assert!(dir.join("jetski-standalone-oauth-token").is_file());
     assert!(dir.join("oauth_creds.json").is_file());
     assert!(dir.join("google_accounts.json").is_file());
-    assert!(!dir.join("antigravity-cli").join("antigravity-oauth-token").exists());
+    assert!(
+        !dir.join("antigravity-cli")
+            .join("antigravity-oauth-token")
+            .exists()
+    );
 
     write_file_credentials_to_dir(&dir, &creds, true).expect("cli creds");
     let cli_raw =

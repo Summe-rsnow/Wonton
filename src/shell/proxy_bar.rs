@@ -1,14 +1,14 @@
 //! Compact HTTP proxy configuration and global account/client action toolbar.
 
-use bento::motion::{effective_duration_for, MotionToken};
+use bento::motion::{MotionToken, effective_duration_for};
 use nsh_core::prelude::*;
 
 use crate::launch::{LaunchTarget, ProxyConfig};
 use crate::store::{self, Tone};
 use crate::ui::{
-    border_color, icon_action, icon_action_spinning_with_tip, icon_action_with_tip, icons,
-    surface_color, text_color_role, text_field, toggle_switch, toolbar_separator, BorderRole,
-    IconKind, SurfaceRole, TextRole,
+    BorderRole, IconKind, SurfaceRole, TextRole, border_color, icon_action,
+    icon_action_spinning_with_tip, icon_action_with_tip, icons, surface_color, text_color_role,
+    text_field, toggle_switch, toolbar_separator,
 };
 
 pub(super) fn proxy_bar(
@@ -59,15 +59,23 @@ pub(super) fn proxy_bar(
                 .flex_row()
                 .items_center()
                 .gap(px(6.0))
-                .opacity(move || if store::proxy().enabled { 1.0_f32 } else { 0.45_f32 })
+                .opacity(move || {
+                    if store::proxy().enabled {
+                        1.0_f32
+                    } else {
+                        0.45_f32
+                    }
+                })
                 .transition_opacity()
                 .duration(move || effective_duration_for(MotionToken::Hover))
                 .child(
-                    text_field(host, "127.0.0.1", move |text: &str| host.set(text.to_owned()))
-                        .element_ref(&host_input_ref)
-                        .select_text_on_focus(true)
-                        .label("主机地址")
-                        .w(px(136.0)),
+                    text_field(host, "127.0.0.1", move |text: &str| {
+                        host.set(text.to_owned())
+                    })
+                    .element_ref(&host_input_ref)
+                    .select_text_on_focus(true)
+                    .label("主机地址")
+                    .w(px(136.0)),
                 )
                 .child(
                     text(":")

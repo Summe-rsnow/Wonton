@@ -11,23 +11,24 @@ use std::time::Duration;
 
 use bento::keymap::{actions as keymap_actions, bind_desktop_keymap};
 use bento::shell::{
-    autostart_tray_item, bind_close_handler, close_behavior_submenu, confirm_close_dialog,
-    remember_window_placement, restore_and_focus_window, toggle_window_fullscreen, NoticeCenter,
+    NoticeCenter, autostart_tray_item, bind_aux_navigation, bind_close_handler,
+    close_behavior_submenu, confirm_close_dialog, remember_window_placement,
+    restore_and_focus_window, toggle_window_fullscreen,
 };
-use nsh_core::element::desktop::{current_window, quit, set_tray, tray, MenuItem};
+use nsh_core::element::desktop::{MenuItem, current_window, quit, set_tray, tray};
 use nsh_core::keymap::When;
 use nsh_core::prelude::*;
 use nsh_core::time::unix_ms;
 
-use account_card::{account_card, VirtualDragReorder};
+use account_card::{VirtualDragReorder, account_card};
 use header::header;
 use proxy_bar::proxy_bar;
 
 use crate::dialogs::{confirm_delete_dialog, import_progress_dialog};
 use crate::store;
 use crate::ui::{
-    border_color, checkbox, empty_state_with_action, icon_action, icons, search_field_with_ref,
-    surface_color, text_color_role, BorderRole, IconKind, SurfaceRole, TextRole,
+    BorderRole, IconKind, SurfaceRole, TextRole, border_color, checkbox, empty_state_with_action,
+    icon_action, icons, search_field_with_ref, surface_color, text_color_role,
 };
 
 #[component]
@@ -183,59 +184,72 @@ pub(crate) fn Screen() -> impl IntoElement {
     );
 
     let prompt_window = main_window.clone();
-    view()
-        .flex_1()
-        .bg(move || surface_color(SurfaceRole::Base))
-        .text_color(move || text_color_role(TextRole::Primary))
-        .child(header(about_dialog_open, settings_dialog_open))
-        .child(proxy_bar(
-            host,
-            port,
-            host_input_ref,
-            add_dialog_open,
-            launch_args_dialog_open,
-            pending_delete,
-        ))
-        .child(accounts(
-            clock,
-            drag,
-            search_input_ref,
-            add_dialog_open,
-            pending_delete,
-        ))
-        .child(notices.overlay(move || !any_dialog_open()))
-        .child(when(add_dialog_open, move || {
-            crate::add_dialog::add_dialog().on_close(move || add_dialog_open.set(false))
-        }))
-        .child(when(launch_args_dialog_open, move || {
-            crate::launch_args_dialog::launch_args_dialog()
-                .on_close(move || launch_args_dialog_open.set(false))
-        }))
-        .child(when(settings_dialog_open, move || {
-            crate::settings_dialog::settings_dialog()
-                .on_close(move || settings_dialog_open.set(false))
-        }))
-        .child(when(about_dialog_open, move || {
-            bento::updater::about_dialog(
-                crate::APP_META,
-                store::update_status,
-                store::check_for_updates_action,
-                move || about_dialog_open.set(false),
-            )
-        }))
-        .child(when(
-            move || pending_delete.get().is_some(),
-            move || confirm_delete_dialog(pending_delete),
-        ))
-        .child(when(close_prompt_open, move || {
-            confirm_close_dialog(
-                close_prompt_open,
-                prompt_window.clone(),
-                crate::APP_META.name,
-                store::set_close_behavior,
-            )
-        }))
-        .child(when(move || store::import_progress().is_some(), import_progress_dialog))
+    bind_aux_navigation(
+        view()
+            .flex_1()
+            .bg(move || surface_color(SurfaceRole::Base))
+            .text_color(move || text_color_role(TextRole::Primary))
+            .child(header(about_dialog_open, settings_dialog_open))
+            .child(proxy_bar(
+                host,
+                port,
+                host_input_ref,
+                add_dialog_open,
+                launch_args_dialog_open,
+                pending_delete,
+            ))
+            .child(accounts(
+                clock,
+                drag,
+                search_input_ref,
+                add_dialog_open,
+                pending_delete,
+            ))
+            .child(notices.overlay(move || !any_dialog_open()))
+            .child(when(add_dialog_open, move || {
+                crate::add_dialog::add_dialog().on_close(move || add_dialog_open.set(false))
+            }))
+            .child(when(launch_args_dialog_open, move || {
+                crate::launch_args_dialog::launch_args_dialog()
+                    .on_close(move || launch_args_dialog_open.set(false))
+            }))
+            .child(when(settings_dialog_open, move || {
+                crate::settings_dialog::settings_dialog()
+                    .on_close(move || settings_dialog_open.set(false))
+            }))
+            .child(when(about_dialog_open, move || {
+                bento::updater::about_dialog(
+                    crate::APP_META,
+                    store::update_status,
+                    store::check_for_updates_action,
+                    move || about_dialog_open.set(false),
+                )
+            }))
+            .child(when(
+                move || pending_delete.get().is_some(),
+                move || confirm_delete_dialog(pending_delete),
+            ))
+            .child(when(close_prompt_open, move || {
+                confirm_close_dialog(
+                    close_prompt_open,
+                    prompt_window.clone(),
+                    crate::APP_META.name,
+                    store::set_close_behavior,
+                )
+            }))
+            .child(when(
+                move || store::import_progress().is_some(),
+                import_progress_dialog,
+            )),
+        || {
+            if !store::search_query_untracked().is_empty() {
+                store::clear_search_query();
+            } else if store::selected_count() > 0 {
+                store::clear_selection();
+            }
+        },
+        || {},
+    )
 }
 
 fn accounts(
@@ -258,7 +272,7 @@ fn accounts(
                 when: When::Auto,
                 ..Default::default()
             };
-            on_key_with("up", opts.clone(), move |_| {
+            on_key_with("up", opts, move |_| {
                 let _ = drag_up.move_by_step(focused_id, -1);
             });
             on_key_with("down", opts, move |_| {
@@ -283,36 +297,42 @@ fn accounts(
                 ))
             },
         ))
-        .child(when(move || store::account_count() > 0, move || {
-            let drag = drag.clone();
-            view()
-                .flex_1()
-                .child(selection_bar(search_input_ref))
-                .child(when(
-                    move || store::filtered_account_count() == 0,
-                    || {
-                        view().flex_1().child(empty_state_with_action(
-                            icons::SEARCH,
-                            "没有匹配的账号",
-                            "当前筛选条件下未找到匹配邮箱，可修改关键词或清除筛选。",
-                            Some(("清除筛选", store::clear_search_query)),
-                        ))
-                    },
-                ))
-                .child(when(move || store::filtered_account_count() > 0, move || {
-                    let drag = drag.clone();
-                    list(store::filtered_account_count, move |at| {
-                        account_card(at, clock, drag.clone(), pending_delete)
-                    })
-                    .keys(store::filtered_account_ids)
-                    .estimated_item_size(px(140.0))
-                    .content_padding_x(px(16.0))
-                    .content_padding_top(px(8.0))
-                    .content_padding_bottom(px(12.0))
-                    .row_gap(px(8.0))
+        .child(when(
+            move || store::account_count() > 0,
+            move || {
+                let drag = drag.clone();
+                view()
                     .flex_1()
-                }))
-        }))
+                    .child(selection_bar(search_input_ref))
+                    .child(when(
+                        move || store::filtered_account_count() == 0,
+                        || {
+                            view().flex_1().child(empty_state_with_action(
+                                icons::SEARCH,
+                                "没有匹配的账号",
+                                "当前筛选条件下未找到匹配邮箱，可修改关键词或清除筛选。",
+                                Some(("清除筛选", store::clear_search_query)),
+                            ))
+                        },
+                    ))
+                    .child(when(
+                        move || store::filtered_account_count() > 0,
+                        move || {
+                            let drag = drag.clone();
+                            list(store::filtered_account_count, move |at| {
+                                account_card(at, clock, drag.clone(), pending_delete)
+                            })
+                            .keys(store::filtered_account_ids)
+                            .estimated_item_size(px(140.0))
+                            .content_padding_x(px(16.0))
+                            .content_padding_top(px(8.0))
+                            .content_padding_bottom(px(12.0))
+                            .row_gap(px(8.0))
+                            .flex_1()
+                        },
+                    ))
+            },
+        ))
 }
 
 fn selection_bar(search_input_ref: ElementRef) -> impl IntoElement {
@@ -353,19 +373,23 @@ fn selection_bar(search_input_ref: ElementRef) -> impl IntoElement {
             .text_color(move || text_color_role(TextRole::Secondary)),
         )
         .child(view().flex_1())
-        .child(
-            view()
-                .w(px(196.0))
-                .child(search_field_with_ref(
-                    store::search_query,
-                    "筛选账号邮箱…".to_owned(),
-                    "筛选账号",
-                    search_input_ref,
-                    store::set_search_query,
-                    store::clear_search_query,
-                )),
-        )
-        .child(when(move || store::selected_count() > 0, || {
-            icon_action(IconKind::Subtle, icons::CLOSE, "取消选择", store::clear_selection)
-        }))
+        .child(view().w(px(196.0)).child(search_field_with_ref(
+            store::search_query,
+            "筛选账号邮箱…".to_owned(),
+            "筛选账号",
+            search_input_ref,
+            store::set_search_query,
+            store::clear_search_query,
+        )))
+        .child(when(
+            move || store::selected_count() > 0,
+            || {
+                icon_action(
+                    IconKind::Subtle,
+                    icons::CLOSE,
+                    "取消选择",
+                    store::clear_selection,
+                )
+            },
+        ))
 }

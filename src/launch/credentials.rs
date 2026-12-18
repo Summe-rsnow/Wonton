@@ -5,8 +5,8 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use super::detect::home_dir;
 use super::SwitchCredentials;
+use super::detect::home_dir;
 
 fn build_keyring_json(creds: &SwitchCredentials) -> Result<String, String> {
     #[derive(Serialize)]
@@ -43,8 +43,7 @@ fn build_keyring_json(creds: &SwitchCredentials) -> Result<String, String> {
 }
 
 fn create_restricted_dir_all(dir: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(dir)
-        .map_err(|e| format!("创建目录 {} 失败：{e}", dir.display()))?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("创建目录 {} 失败：{e}", dir.display()))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -75,8 +74,7 @@ fn write_restricted_file(path: &Path, contents: &[u8]) -> Result<(), String> {
     }
     #[cfg(not(unix))]
     {
-        std::fs::write(path, contents)
-            .map_err(|e| format!("写入文件 {} 失败：{e}", path.display()))
+        std::fs::write(path, contents).map_err(|e| format!("写入文件 {} 失败：{e}", path.display()))
     }
 }
 
@@ -156,12 +154,14 @@ pub(super) fn write_windows_keyring(creds: &SwitchCredentials) -> Result<(), Str
     use std::ptr;
 
     #[repr(C)]
+    #[allow(clippy::upper_case_acronyms)]
     struct FILETIME {
         dw_low_date_time: u32,
         dw_high_date_time: u32,
     }
 
     #[repr(C)]
+    #[allow(clippy::upper_case_acronyms)]
     struct CREDENTIALW {
         flags: u32,
         cred_type: u32,

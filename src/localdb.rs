@@ -61,7 +61,13 @@ pub fn candidate_db_paths_for(ide: bool, exe_path: Option<&Path>) -> Vec<PathBuf
             &["Antigravity"]
         };
         for folder in folders {
-            paths.push(roaming.join(folder).join("User").join("globalStorage").join("state.vscdb"));
+            paths.push(
+                roaming
+                    .join(folder)
+                    .join("User")
+                    .join("globalStorage")
+                    .join("state.vscdb"),
+            );
         }
     }
     paths
@@ -161,9 +167,9 @@ fn encode_string_field(field: u32, value: &str) -> Vec<u8> {
 }
 
 fn encode_oauth_info(access_token: &str, refresh_token: &str, expiry_secs: i64) -> Vec<u8> {
-    let mut ts = encode_varint((1 << 3) | 0);
+    let mut ts = encode_varint(1 << 3);
     ts.extend(encode_varint(expiry_secs.max(0) as u64));
-    ts.extend(encode_varint((2 << 3) | 0));
+    ts.extend(encode_varint(2 << 3));
     ts.push(0);
 
     let mut msg = encode_string_field(1, access_token);
@@ -226,7 +232,11 @@ pub fn inject_credentials(
     };
     let existing_blob = existing_b64
         .as_deref()
-        .and_then(|b64| base64::engine::general_purpose::STANDARD.decode(b64.trim()).ok())
+        .and_then(|b64| {
+            base64::engine::general_purpose::STANDARD
+                .decode(b64.trim())
+                .ok()
+        })
         .unwrap_or_default();
 
     let oauth_info = encode_oauth_info(access_token, refresh_token, expiry_secs);
@@ -243,8 +253,10 @@ pub fn inject_credentials(
 
     let mut status_payload = encode_string_field(3, email);
     status_payload.extend(encode_string_field(7, email));
-    let status_b64 = base64::engine::general_purpose::STANDARD
-        .encode(encode_unified_topic_entry(USER_STATUS_SENTINEL, &status_payload));
+    let status_b64 = base64::engine::general_purpose::STANDARD.encode(encode_unified_topic_entry(
+        USER_STATUS_SENTINEL,
+        &status_payload,
+    ));
     connection
         .execute(
             "INSERT OR REPLACE INTO ItemTable (key, value) VALUES (?, ?)",
@@ -278,7 +290,10 @@ pub fn inject_credentials(
 }
 
 /// The sentinel key and the decoded OAuthInfo payload of one unified-state entry.
-pub fn decode_unified_entry(outer_b64: &str, preferred: Option<&str>) -> Result<(String, Vec<u8>), String> {
+pub fn decode_unified_entry(
+    outer_b64: &str,
+    preferred: Option<&str>,
+) -> Result<(String, Vec<u8>), String> {
     let outer = base64::engine::general_purpose::STANDARD
         .decode(outer_b64.trim())
         .map_err(|e| format!("外层 base64 解码失败：{e}"))?;
@@ -317,19 +332,22 @@ pub fn read_refresh_token(path: &Path) -> Result<String, String> {
     if !path.is_file() {
         return Err(format!("数据库不存在：{}", path.display()));
     }
-    let connection = rusqlite::Connection::open_with_flags(
-        path,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .map_err(|e| format!("打开数据库失败：{e}"))?;
+    let connection =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|e| format!("打开数据库失败：{e}"))?;
     let value: String = connection
-        .query_row("SELECT value FROM ItemTable WHERE key = ?", [NEW_KEY], |row| row.get(0))
+        .query_row(
+            "SELECT value FROM ItemTable WHERE key = ?",
+            [NEW_KEY],
+            |row| row.get(0),
+        )
         .map_err(|_| "未找到 oauthToken 记录（该数据库可能来自旧版，或尚未登录）".to_owned())?;
     let (sentinel, payload) = decode_unified_entry(&value, Some(NEW_SENTINEL))?;
     if sentinel != NEW_SENTINEL {
         return Err(format!("意外的 sentinel：{sentinel}"));
     }
-    let refresh = find_field(&payload, 3)?.ok_or("OAuthInfo 里没有 refresh_token（字段 3）".to_owned())?;
+    let refresh =
+        find_field(&payload, 3)?.ok_or("OAuthInfo 里没有 refresh_token（字段 3）".to_owned())?;
     String::from_utf8(refresh).map_err(|_| "refresh_token 不是 UTF-8".to_owned())
 }
 

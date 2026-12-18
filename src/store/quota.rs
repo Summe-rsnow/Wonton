@@ -3,7 +3,7 @@
 use nsh_core::time::unix_ms;
 
 use super::persistence::save;
-use super::state::{account_by_id, proxy, set_account_refreshing, update_account, Account};
+use super::state::{Account, account_by_id, proxy, set_account_refreshing, update_account};
 use crate::google::{self, ModelQuota};
 
 /// An access token is renewed this long before it expires.
@@ -23,14 +23,11 @@ pub(super) fn merge_quota_models(
     now_ms: i64,
 ) -> Vec<ModelQuota> {
     for row in &mut next_models {
-        let prev = prev_models
-            .iter()
-            .find(|m| m.name == row.name)
-            .or_else(|| {
-                prev_models
-                    .iter()
-                    .find(|m| google::same_quota_bucket(&m.name, &row.name))
-            });
+        let prev = prev_models.iter().find(|m| m.name == row.name).or_else(|| {
+            prev_models
+                .iter()
+                .find(|m| google::same_quota_bucket(&m.name, &row.name))
+        });
         if let Some(prev) = prev {
             if !row.is_weekly_only
                 && row.weekly_remaining.is_none()

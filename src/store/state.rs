@@ -2,9 +2,9 @@
 
 use nsh_core::prelude::*;
 
-pub(super) use bento::shell::{CloseBehavior, NoticeTone as Tone, ThemeMode};
 use bento::shell::Notice;
 use bento::shell::NoticeCenter;
+pub(super) use bento::shell::{CloseBehavior, NoticeTone as Tone, ThemeMode};
 use bento::updater::{ReleaseInfo, UpdateStatus};
 
 use super::persistence::save;
@@ -186,7 +186,13 @@ pub(crate) fn account_count() -> usize {
 
 /// One account, or none once it is removed (tracked where it is read).
 pub(crate) fn account_by_id(id: u32) -> Option<Account> {
-    state().with(|state| state.accounts.iter().find(|account| account.id == id).cloned())
+    state().with(|state| {
+        state
+            .accounts
+            .iter()
+            .find(|account| account.id == id)
+            .cloned()
+    })
 }
 
 fn project_card_view(state: &State, account: &Account) -> AccountCardView {
@@ -459,7 +465,11 @@ pub(crate) fn some_selected() -> bool {
 
 pub(crate) fn toggle_select(id: u32) {
     state().update(|state| {
-        if let Some(pos) = state.selected_ids.iter().position(|&selected| selected == id) {
+        if let Some(pos) = state
+            .selected_ids
+            .iter()
+            .position(|&selected| selected == id)
+        {
             state.selected_ids.remove(pos);
         } else if state.accounts.iter().any(|account| account.id == id) {
             state.selected_ids.push(id);
@@ -565,9 +575,9 @@ pub(super) fn remove_accounts_from_state(state: &mut State, ids: &[u32]) -> usiz
             .any(|account| ids.contains(&account.id) && account.email.eq_ignore_ascii_case(last))
     });
     state.accounts.retain(|account| !ids.contains(&account.id));
-    state
-        .selected_ids
-        .retain(|selected| !ids.contains(selected) && state.accounts.iter().any(|a| a.id == *selected));
+    state.selected_ids.retain(|selected| {
+        !ids.contains(selected) && state.accounts.iter().any(|a| a.id == *selected)
+    });
     state.refreshing_ids.retain(|id| !ids.contains(id));
     if clears_last_used {
         state.last_used_email = None;
@@ -586,11 +596,7 @@ pub(crate) fn reorder_account(id: u32, to_index: usize) {
     }
 }
 
-pub(super) fn move_account_in_list(
-    accounts: &mut Vec<Account>,
-    id: u32,
-    to_index: usize,
-) -> bool {
+pub(super) fn move_account_in_list(accounts: &mut Vec<Account>, id: u32, to_index: usize) -> bool {
     let Some(from_index) = accounts.iter().position(|account| account.id == id) else {
         return false;
     };

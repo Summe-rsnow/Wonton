@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::config::{env_vars, has_unsafe_shell_metachars, validate_launch_arg, build_gui_args};
+use super::config::{build_gui_args, env_vars, has_unsafe_shell_metachars, validate_launch_arg};
 use super::credentials::write_file_credentials;
 #[cfg(windows)]
 use super::credentials::write_windows_keyring;
@@ -22,8 +22,9 @@ pub fn launch_target(
     let extra_args = launch_args.validate_target(target)?;
     match target {
         LaunchTarget::Classic => {
-            let exe = detect_target_for(LaunchTarget::Classic)
-                .ok_or_else(|| "没有找到 Antigravity.exe，请确认已安装或已改到默认目录".to_owned())?;
+            let exe = detect_target_for(LaunchTarget::Classic).ok_or_else(|| {
+                "没有找到 Antigravity.exe，请确认已安装或已改到默认目录".to_owned()
+            })?;
             spawn_gui(&exe, proxy, &extra_args)
         }
         LaunchTarget::Ide => {
@@ -231,15 +232,23 @@ fn close_processes_matching_exe(target_exe: &Path) {
             loop {
                 let pid = entry.th32_process_id;
                 if pid != 0 && pid != self_pid {
-                    let end = entry.sz_exe_file.iter().position(|&c| c == 0).unwrap_or(260);
+                    let end = entry
+                        .sz_exe_file
+                        .iter()
+                        .position(|&c| c == 0)
+                        .unwrap_or(260);
                     let exe_name = String::from_utf16_lossy(&entry.sz_exe_file[..end]);
                     if exe_name.eq_ignore_ascii_case(target_file) {
                         let proc_handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
                         if proc_handle != 0 {
                             let mut buf = [0u16; 1024];
                             let mut len = buf.len() as u32;
-                            if QueryFullProcessImageNameW(proc_handle, 0, buf.as_mut_ptr(), &mut len)
-                                != 0
+                            if QueryFullProcessImageNameW(
+                                proc_handle,
+                                0,
+                                buf.as_mut_ptr(),
+                                &mut len,
+                            ) != 0
                             {
                                 let full_path =
                                     String::from_utf16_lossy(&buf[..len as usize]).to_lowercase();

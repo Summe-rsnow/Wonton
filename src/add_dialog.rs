@@ -8,8 +8,8 @@ use nsh_core::prelude::*;
 
 use crate::store;
 use crate::ui::{
-    action, action_busy, action_disabled, modal_dialog, section_header, styled_tab, tab_group,
-    text_color_role, textarea, ButtonKind, TextRole, ValueTone,
+    ButtonKind, TextRole, ValueTone, action, action_busy, action_disabled, modal_dialog,
+    section_header, styled_tab, tab_group, text_color_role, textarea,
 };
 
 /// What the dialog reports: the user asked to close it.
@@ -41,14 +41,11 @@ pub(crate) fn AddDialog(cx: Scope<AddDialogEvent>) -> impl IntoElement {
         view()
             .gap_4()
             .child(
-                view()
-                    .gap_1()
-                    .child(section_header("添加账号"))
-                    .child(
-                        text("网页授权最省事；也可以粘贴 refresh_token，或直接读本机已登录的账号。")
-                            .text_xs()
-                            .text_color(move || text_color_role(TextRole::Secondary)),
-                    ),
+                view().gap_1().child(section_header("添加账号")).child(
+                    text("网页授权最省事；也可以粘贴 refresh_token，或直接读本机已登录的账号。")
+                        .text_xs()
+                        .text_color(move || text_color_role(TextRole::Secondary)),
+                ),
             )
             .child(tab_row(tab_now))
             .child(
@@ -63,21 +60,23 @@ pub(crate) fn AddDialog(cx: Scope<AddDialogEvent>) -> impl IntoElement {
                     .child(when(move || tab_now.get() == Tab::Import, import_panel)),
             )
             .child(notice_line())
-            .child(
-                view().flex_row().justify_end().child(action(
-                    ButtonKind::Ghost,
-                    "关闭",
-                    move || {
-                        cx.emit(AddDialogEvent::Close);
-                    },
-                )),
-            ),
+            .child(view().flex_row().justify_end().child(action(
+                ButtonKind::Ghost,
+                "关闭",
+                move || {
+                    cx.emit(AddDialogEvent::Close);
+                },
+            ))),
     )
 }
 
 fn tab_row(current: Signal<Tab>) -> impl IntoElement {
     let item = move |value: Tab, label: &'static str| {
-        styled_tab(label, move || current.get() == value, move || current.set(value))
+        styled_tab(
+            label,
+            move || current.get() == value,
+            move || current.set(value),
+        )
     };
     tab_group("添加账号方式")
         .child(item(Tab::Oauth, "网页授权"))
@@ -93,14 +92,18 @@ fn oauth_panel() -> impl IntoElement {
                 .text_xs()
                 .text_color(move || text_color_role(TextRole::Secondary)),
         )
-        .child(
-            view().flex_row().child(action_busy(
-                ButtonKind::Primary,
-                move || if store::busy() { "等待授权…" } else { "打开授权页面" },
-                store::busy,
-                store::add_account_by_oauth,
-            )),
-        )
+        .child(view().flex_row().child(action_busy(
+            ButtonKind::Primary,
+            move || {
+                if store::busy() {
+                    "等待授权…"
+                } else {
+                    "打开授权页面"
+                }
+            },
+            store::busy,
+            store::add_account_by_oauth,
+        )))
 }
 
 fn token_panel(tokens: Signal<String>) -> impl IntoElement {
@@ -148,27 +151,33 @@ fn import_panel() -> impl IntoElement {
                 .text_xs()
                 .text_color(move || text_color_role(TextRole::Secondary)),
         )
-        .child(
-            view().flex_row().child(action_busy(
-                ButtonKind::Primary,
-                move || if store::busy() { "正在读取…" } else { "从本机导入" },
-                store::busy,
-                store::import_local,
-            )),
-        )
+        .child(view().flex_row().child(action_busy(
+            ButtonKind::Primary,
+            move || {
+                if store::busy() {
+                    "正在读取…"
+                } else {
+                    "从本机导入"
+                }
+            },
+            store::busy,
+            store::import_local,
+        )))
 }
 
 /// The store's notice, shown inside the dialog while it is open.
 fn notice_line() -> impl IntoElement {
     view().min_h(px(18.0)).child(
-        text(move || store::notice().map(|notice| notice.text).unwrap_or_default())
-            .text_xs()
-            .text_color(move || {
-                match store::notice().map(|notice| notice.tone) {
-                    Some(store::Tone::Ok) => ValueTone::Ok.color(),
-                    Some(store::Tone::Bad) => ValueTone::Bad.color(),
-                    _ => ValueTone::Ok.color(),
-                }
-            }),
+        text(move || {
+            store::notice()
+                .map(|notice| notice.text)
+                .unwrap_or_default()
+        })
+        .text_xs()
+        .text_color(move || match store::notice().map(|notice| notice.tone) {
+            Some(store::Tone::Ok) => ValueTone::Ok.color(),
+            Some(store::Tone::Bad) => ValueTone::Bad.color(),
+            _ => ValueTone::Ok.color(),
+        }),
     )
 }

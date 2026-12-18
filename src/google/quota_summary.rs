@@ -79,13 +79,11 @@ fn is_legacy_quota_model(name: &str, bucket: QuotaBucket) -> bool {
         }
         QuotaBucket::ClaudeGpt => {
             let old_claude = [
-                "3.5", "3-5", "3.7", "3-7", "4.0", "4-0", "4.1", "4-1", "4.5", "4-5", "4.6",
-                "4-6",
+                "3.5", "3-5", "3.7", "3-7", "4.0", "4-0", "4.1", "4-1", "4.5", "4-5", "4.6", "4-6",
             ];
-            let bad_thinking = (lower.contains("sonnet")
-                || lower.contains("5.5")
-                || lower.contains("5-5"))
-                && lower.contains("thinking");
+            let bad_thinking =
+                (lower.contains("sonnet") || lower.contains("5.5") || lower.contains("5-5"))
+                    && lower.contains("thinking");
             bad_thinking || old_claude.iter().any(|ver| lower.contains(ver))
         }
         QuotaBucket::Argon => false,
@@ -259,7 +257,11 @@ pub fn summarize_quotas(models: &[ModelQuota]) -> Vec<ModelQuota> {
     }
 
     let mut summary = Vec::new();
-    for bucket in [QuotaBucket::Gemini, QuotaBucket::ClaudeGpt, QuotaBucket::Argon] {
+    for bucket in [
+        QuotaBucket::Gemini,
+        QuotaBucket::ClaudeGpt,
+        QuotaBucket::Argon,
+    ] {
         let slot = bucket as usize;
         let candidates = if !primary[slot].is_empty() {
             &primary[slot]
@@ -434,7 +436,10 @@ fn model_reset_fallbacks(items: &[&ModelQuota], now_ms: i64) -> (Option<String>,
         } else {
             &mut five_hour
         };
-        if target.as_ref().is_none_or(|(best_ms, _)| reset_ms < *best_ms) {
+        if target
+            .as_ref()
+            .is_none_or(|(best_ms, _)| reset_ms < *best_ms)
+        {
             *target = Some((reset_ms, reset.to_owned()));
         }
     }
@@ -550,7 +555,11 @@ pub(super) fn build_account_quotas_at(
     let claude_label = claude_bucket_label(claude_names.iter().map(String::as_str));
 
     let mut out = Vec::new();
-    for bucket in [QuotaBucket::Gemini, QuotaBucket::ClaudeGpt, QuotaBucket::Argon] {
+    for bucket in [
+        QuotaBucket::Gemini,
+        QuotaBucket::ClaudeGpt,
+        QuotaBucket::Argon,
+    ] {
         if bucket == QuotaBucket::Argon && !has_argon {
             continue;
         }

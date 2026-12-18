@@ -208,7 +208,8 @@ fn load_or_create_non_windows_key() -> Option<[u8; 32]> {
                 {
                     use std::io::Write;
                     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-                    let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+                    let _ =
+                        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
                     if let Ok(mut file) = std::fs::OpenOptions::new()
                         .write(true)
                         .create(true)

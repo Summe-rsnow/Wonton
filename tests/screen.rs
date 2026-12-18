@@ -40,7 +40,9 @@ fn shows_version_and_updated_toolbar_controls() {
         "启动 Antigravity CLI",
     ] {
         assert!(
-            app.screen().matches(&format!("role:button[{label}]")).unwrap(),
+            app.screen()
+                .matches(&format!("role:button[{label}]"))
+                .unwrap(),
             "missing toolbar button: {label}"
         );
     }
@@ -96,11 +98,16 @@ fn the_about_dialog_shows_version_links_and_update_check() {
     assert!(app.screen().shows(concat!("v", env!("CARGO_PKG_VERSION"))));
     assert!(app.screen().shows("Apache-2.0"));
     assert!(app.screen().matches("role:button[检测更新]").unwrap());
-    assert!(app.screen().matches("role:link[Summe-rsnow/Wonton]").unwrap());
-    assert!(app
-        .screen()
-        .matches("role:link[打开发布页 (GitHub Releases)]")
-        .unwrap());
+    assert!(
+        app.screen()
+            .matches("role:link[Summe-rsnow/Wonton]")
+            .unwrap()
+    );
+    assert!(
+        app.screen()
+            .matches("role:link[打开发布页 (GitHub Releases)]")
+            .unwrap()
+    );
     app.press("role:button[关闭]").unwrap();
     app.wait_for_gone("版本更新", GONE).unwrap();
 }
@@ -154,7 +161,11 @@ fn close_prompt_can_cancel_and_minimize_to_tray_without_asking_again() {
     app.press("role:checkbox[不再提示]").unwrap();
     app.press("role:button[确定]").unwrap();
     app.wait_for_gone("关闭 Wonton", GONE).unwrap();
-    assert!(app.window_state("main").unwrap().is_some_and(|s| !s.visible));
+    assert!(
+        app.window_state("main")
+            .unwrap()
+            .is_some_and(|s| !s.visible)
+    );
 
     // Subsequent close presses honor the saved preference without re-opening the prompt.
     app.press_window_close("main").unwrap();
@@ -229,18 +240,23 @@ fn launch_args_dialog_shows_default_remote_debugging_and_supports_per_target_edi
 
     app.press("role:button[启动参数]").unwrap();
     app.wait_for("启动参数设置").unwrap();
-    app.wait_for("已启用，启动 Antigravity 时将附加 1 个参数").unwrap();
+    app.wait_for("已启用，启动 Antigravity 时将附加 1 个参数")
+        .unwrap();
 
     // IDE defaults to enabled with --remote-debugging-port=0.
     app.press("role:tab[IDE]").unwrap();
-    app.wait_for("已启用，启动 Antigravity IDE 时将附加 1 个参数").unwrap();
+    app.wait_for("已启用，启动 Antigravity IDE 时将附加 1 个参数")
+        .unwrap();
 
     // CLI defaults to disabled/empty, and can be configured independently.
     app.press("role:tab[CLI (agy)]").unwrap();
-    app.wait_for("已关闭，启动 Antigravity CLI 时不附加自定义参数").unwrap();
+    app.wait_for("已关闭，启动 Antigravity CLI 时不附加自定义参数")
+        .unwrap();
 
-    app.press("role:button[+ --remote-debugging-port=0]").unwrap();
-    app.wait_for("已启用，启动 Antigravity CLI 时将附加 1 个参数").unwrap();
+    app.press("role:button[+ --remote-debugging-port=0]")
+        .unwrap();
+    app.wait_for("已启用，启动 Antigravity CLI 时将附加 1 个参数")
+        .unwrap();
 
     app.press("role:button[保存设置]").unwrap();
     app.wait_for_gone("启动参数设置", GONE).unwrap();
@@ -250,10 +266,12 @@ fn launch_args_dialog_shows_default_remote_debugging_and_supports_per_target_edi
     app.press("role:button[启动参数]").unwrap();
     app.wait_for("启动参数设置").unwrap();
     app.press("role:tab[CLI (agy)]").unwrap();
-    app.wait_for("已启用，启动 Antigravity CLI 时将附加 1 个参数").unwrap();
+    app.wait_for("已启用，启动 Antigravity CLI 时将附加 1 个参数")
+        .unwrap();
 
     app.press("role:button[恢复默认]").unwrap();
-    app.wait_for("已关闭，启动 Antigravity CLI 时不附加自定义参数").unwrap();
+    app.wait_for("已关闭，启动 Antigravity CLI 时不附加自定义参数")
+        .unwrap();
 
     app.press("role:button[保存设置]").unwrap();
     app.wait_for_gone("启动参数设置", GONE).unwrap();
@@ -265,7 +283,10 @@ fn normal_vs_silent_startup_hides_until_reopen_and_initializes_proxy_and_account
     // 1. Normal launch opens the main window visible.
     let mut normal_app = start();
     assert!(
-        normal_app.window_state("main").unwrap().is_some_and(|s| s.visible),
+        normal_app
+            .window_state("main")
+            .unwrap()
+            .is_some_and(|s| s.visible),
         "normal startup should show the main window"
     );
     drop(normal_app);
@@ -366,7 +387,14 @@ fn drag_during_live_refresh_cancel_drop_reorder_and_fixed_quota_widths() {
     let beta_email_x_before = {
         let layout = app.screen().layout_nodes();
         let id = app.screen().id("text:beta@wonton.test").unwrap();
-        layout.iter().find(|n| n.id == id).unwrap().bounds.origin.x.0
+        layout
+            .iter()
+            .find(|n| n.id == id)
+            .unwrap()
+            .bounds
+            .origin
+            .x
+            .0
     };
 
     // 1. Start dragging first card downward past second card, then trigger live quota refresh WHILE HELD.
@@ -397,8 +425,10 @@ fn drag_during_live_refresh_cancel_drop_reorder_and_fixed_quota_widths() {
 
     // 2. Cancel active drag via Escape -> cards snap back cleanly without reordering.
     app.press_key("escape").unwrap();
-    app.wait_for_gone("id:drag-origin-placeholder", GONE).unwrap();
-    app.wait_for_gone("id:drag-insertion-indicator", GONE).unwrap();
+    app.wait_for_gone("id:drag-origin-placeholder", GONE)
+        .unwrap();
+    app.wait_for_gone("id:drag-insertion-indicator", GONE)
+        .unwrap();
     assert!(
         y_of(&mut app, "text:alpha@wonton.test") < y_of(&mut app, "text:beta@wonton.test"),
         "cancel must preserve original order"
@@ -417,7 +447,8 @@ fn drag_during_live_refresh_cancel_drop_reorder_and_fixed_quota_widths() {
     assert!(app.screen().matches("id:drag-insertion-indicator").unwrap());
 
     app.drop_held().unwrap();
-    app.wait_for_gone("id:drag-insertion-indicator", GONE).unwrap();
+    app.wait_for_gone("id:drag-insertion-indicator", GONE)
+        .unwrap();
     app.idle(Duration::from_millis(350)).unwrap();
 
     let y_beta_reordered = y_of(&mut app, "text:beta@wonton.test");
@@ -437,7 +468,14 @@ fn drag_during_live_refresh_cancel_drop_reorder_and_fixed_quota_widths() {
     let beta_email_x_after = {
         let layout = app.screen().layout_nodes();
         let id = app.screen().id("text:beta@wonton.test").unwrap();
-        layout.iter().find(|n| n.id == id).unwrap().bounds.origin.x.0
+        layout
+            .iter()
+            .find(|n| n.id == id)
+            .unwrap()
+            .bounds
+            .origin
+            .x
+            .0
     };
     assert!((beta_email_x_before - beta_email_x_after).abs() < 0.5);
 
@@ -485,7 +523,10 @@ fn desktop_keymap_ime_modal_isolation_conflict_and_reset() {
     // 2. IME composition protection (`When::Auto`): compose + type_text is not hijacked.
     app.compose("label:筛选账号", "账号").unwrap();
     app.type_text("label:筛选账号", "beta").unwrap();
-    assert_eq!(app.screen().input_text("label:筛选账号").unwrap(), Some("beta"));
+    assert_eq!(
+        app.screen().input_text("label:筛选账号").unwrap(),
+        Some("beta")
+    );
     app.wait_for("匹配 1/2 个").unwrap();
     assert!(!app.screen().shows("alpha@wonton.test"));
 
@@ -516,59 +557,32 @@ fn desktop_keymap_ime_modal_isolation_conflict_and_reset() {
     app.press_key("alt+left").unwrap();
     assert!(app.screen().shows("应用设置"));
     assert!(!app.screen().shows("alpha@wonton.test"));
-    assert!(app.screen().shows("已选 1/2 个（导出 / 刷新 / 删除仅含所选）"));
-
-    // 5. Escape while recording cancels recording without closing Settings.
-    app.press("id:keymap-row-search.focus >> 改绑").unwrap();
-    app.wait_for("label:输入 聚焦账号筛选 快捷键").unwrap();
-    app.press_key("escape").unwrap();
-    app.wait_for_gone("label:输入 聚焦账号筛选 快捷键", GONE).unwrap();
-    assert!(app.screen().shows("应用设置"));
-
-    // 6. Reject reserved `F11`, report conflict on `ctrl+,`, then rebind cleanly to `ctrl+shift+k`.
-    app.press("id:keymap-row-search.focus >> 改绑").unwrap();
-    app.clear("label:输入 聚焦账号筛选 快捷键").unwrap();
-    app.type_text("label:输入 聚焦账号筛选 快捷键", "f11").unwrap();
-    app.press("id:keymap-row-search.focus >> 应用").unwrap();
-    app.wait_for("无效或系统保留快捷键：reserved OS shortcut `f11` (it toggles full screen)")
-        .unwrap();
-
-    app.clear("label:输入 聚焦账号筛选 快捷键").unwrap();
-    app.type_text("label:输入 聚焦账号筛选 快捷键", "ctrl+,").unwrap();
-    app.press("id:keymap-row-search.focus >> 应用").unwrap();
-    app.wait_for("替换冲突").unwrap();
-
-    app.clear("label:输入 聚焦账号筛选 快捷键").unwrap();
-    app.type_text("label:输入 聚焦账号筛选 快捷键", "ctrl+shift+k").unwrap();
-    app.press("id:keymap-row-search.focus >> 应用").unwrap();
-    app.wait_for_gone("label:输入 聚焦账号筛选 快捷键", GONE).unwrap();
-    assert!(app.screen().shows("Ctrl+Shift+K"));
-
-    // Close Settings -> rebound `ctrl+shift+k` focuses search, `alt+left` clears search filter.
-    app.press("role:button[关闭]").unwrap();
-    app.wait_for_gone("应用设置", GONE).unwrap();
-    app.press("role:checkbox[选择 beta@wonton.test]").unwrap();
-    app.clear_commands();
-    app.press_key("ctrl+shift+k").unwrap();
     assert!(
         app.screen()
-            .commands()
-            .iter()
-            .any(|(id, cmd)| *id == search_id && matches!(cmd, nsh_core::Command::Focus)),
-        "expected rebound Ctrl+Shift+K to focus account search input"
+            .shows("已选 1/2 个（导出 / 刷新 / 删除仅含所选）")
     );
 
+    // 5. Keycap recorder (`ISSUE-004`): toggle recording mode on/off, unbind via clear icon, reset all.
+    app.press("id:keymap-row-search.focus >> role:button >> nth=0")
+        .unwrap();
+    app.wait_for("请按下快捷键，Esc 取消").unwrap();
+    app.press("请按下快捷键，Esc 取消").unwrap();
+    app.wait_for_gone("请按下快捷键，Esc 取消", GONE).unwrap();
+    assert!(app.screen().shows("应用设置"));
+
+    app.press("id:keymap-row-search.focus >> label:清除快捷键")
+        .unwrap();
+    app.wait_for("未设置").unwrap();
+
+    app.press("role:button[恢复全部默认]").unwrap();
+    app.wait_for_gone("未设置", GONE).unwrap();
+
+    // Close Settings -> `alt+left` clears search filter.
+    app.press("role:button[关闭]").unwrap();
+    app.wait_for_gone("应用设置", GONE).unwrap();
     app.press("role:checkbox[选择 beta@wonton.test]").unwrap();
     app.press_key("alt+left").unwrap();
     app.wait_for("alpha@wonton.test").unwrap();
-
-    // Reset all bindings back to defaults.
-    app.press_key("mod+,").unwrap();
-    app.wait_for("应用设置").unwrap();
-    app.press("role:button[恢复全部默认]").unwrap();
-    app.wait_for("Ctrl+F").unwrap();
-    app.press("role:button[关闭]").unwrap();
-    app.wait_for_gone("应用设置", GONE).unwrap();
 }
 
 #[test]

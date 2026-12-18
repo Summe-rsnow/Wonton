@@ -97,7 +97,10 @@ pub fn parse_rfc3339(text: &str) -> Option<i64> {
             while fraction.len() < 3 {
                 fraction.push('0');
             }
-            (second.parse::<i64>().ok()?, fraction.parse::<i64>().unwrap_or(0))
+            (
+                second.parse::<i64>().ok()?,
+                fraction.parse::<i64>().unwrap_or(0),
+            )
         }
         None => (seconds.parse::<i64>().ok()?, 0),
     };
@@ -106,11 +109,7 @@ pub fn parse_rfc3339(text: &str) -> Option<i64> {
     }
 
     let days = days_from_civil(year, month, day);
-    let millis = days * DAY_MS
-        + hour * 3_600_000
-        + minute * 60_000
-        + second * 1_000
-        + fraction_ms
+    let millis = days * DAY_MS + hour * 3_600_000 + minute * 60_000 + second * 1_000 + fraction_ms
         - offset_minutes * 60_000;
     Some(millis)
 }
@@ -224,7 +223,10 @@ mod tests {
         assert_eq!(utc_date_ymd(0), "1970-01-01");
         assert_eq!(utc_date_ymd(-1), "1969-12-31");
         assert_eq!(utc_date_ymd(NOON), "2026-11-14");
-        assert_eq!(default_export_filename(NOON), "antigravity_accounts_2026-11-14.json");
+        assert_eq!(
+            default_export_filename(NOON),
+            "antigravity_accounts_2026-11-14.json"
+        );
         assert_eq!(rfc3339_utc_secs(NOON / 1000), "2026-11-14T12:34:56.000000Z");
     }
 }
