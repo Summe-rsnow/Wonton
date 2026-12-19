@@ -14,15 +14,24 @@ const LEGACY_KEYRING_TARGET: &str = "gemini:antigravity";
 const LEGACY_KEYRING_USER: &str = "antigravity";
 #[cfg(windows)]
 const UNIFIED_KEYRING_TARGET: &str = "gemini:antigravity-unified";
-#[cfg(windows)]
-const UNIFIED_KEYRING_USER: &str = "antigravity-unified";
 
 pub(super) fn unified_session_flag_path(gemini_dir: &Path) -> PathBuf {
     gemini_dir.join("antigravity-unified-session")
 }
 
-pub(super) fn should_write_unified_keyring(gemini_dir: &Path, unified_cred_exists: bool) -> bool {
-    unified_cred_exists || unified_session_flag_path(gemini_dir).is_file()
+/// Removes `~/.gemini/antigravity-unified-session` so Antigravity loads the
+/// legacy `gemini:antigravity` slot whose OAuth client ID matches Wonton's
+/// refresh tokens (avoiding `unauthorized_client` on the ~55-minute refresh).
+pub(super) fn clear_unified_session_flag(gemini_dir: &Path) -> Result<(), String> {
+    let flag_path = unified_session_flag_path(gemini_dir);
+    match std::fs::remove_file(&flag_path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!(
+            "移除统一会话标记 {} 失败：{err}",
+            flag_path.display()
+        )),
+    }
 }
 
 pub(super) fn normalize_expiry_secs(expires_at_ms: i64) -> i64 {
@@ -33,25 +42,19 @@ pub(super) fn normalize_expiry_secs(expires_at_ms: i64) -> i64 {
     }
 }
 
-fn build_keyring_json_with_mode(
-    creds: &SwitchCredentials,
-    unified: bool,
-) -> Result<String, String> {
+pub(super) fn build_keyring_json(creds: &SwitchCredentials) -> Result<String, String> {
     #[derive(Serialize)]
     struct TokenDetails<'a> {
         access_token: &'a str,
         token_type: &'static str,
         refresh_token: &'a str,
         expiry: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        expires_in: Option<i64>,
+        expires_in: i64,
     }
     #[derive(Serialize)]
     struct KeyringPayload<'a> {
         token: TokenDetails<'a>,
         auth_method: &'static str,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        unified: Option<bool>,
         id_token_email: &'a str,
     }
     let expiry_secs = normalize_expiry_secs(creds.expires_at_ms);
@@ -61,21 +64,12 @@ fn build_keyring_json_with_mode(
             token_type: "Bearer",
             refresh_token: &creds.refresh_token,
             expiry: crate::format::rfc3339_utc_secs(expiry_secs),
-            expires_in: (!unified).then_some(3599),
+            expires_in: 3599,
         },
         auth_method: "consumer",
-        unified: unified.then_some(true),
         id_token_email: &creds.email,
     };
     serde_json::to_string(&payload).map_err(|e| format!("序列化凭据失败：{e}"))
-}
-
-pub(super) fn build_keyring_json(creds: &SwitchCredentials) -> Result<String, String> {
-    build_keyring_json_with_mode(creds, false)
-}
-
-pub(super) fn build_unified_keyring_json(creds: &SwitchCredentials) -> Result<String, String> {
-    build_keyring_json_with_mode(creds, true)
 }
 
 fn create_restricted_dir_all(dir: &Path) -> Result<(), String> {
@@ -191,6 +185,7 @@ mod win_cred {
 
     const CRED_TYPE_GENERIC: u32 = 1;
     const CRED_PERSIST_LOCAL_MACHINE: u32 = 2;
+    const ERROR_NOT_FOUND: i32 = 1168;
 
     #[repr(C)]
     #[allow(clippy::upper_case_acronyms)]
@@ -219,14 +214,7 @@ mod win_cred {
     #[link(name = "advapi32")]
     unsafe extern "system" {
         fn CredWriteW(credential: *const CREDENTIALW, flags: u32) -> i32;
-        fn CredReadW(
-            target_name: *const u16,
-            type_: u32,
-            flags: u32,
-            credential: *mut *mut std::ffi::c_void,
-        ) -> i32;
         fn CredDeleteW(target_name: *const u16, type_: u32, flags: u32) -> i32;
-        fn CredFree(buffer: *mut std::ffi::c_void);
     }
 
     fn encode_wide(value: &str) -> Vec<u16> {
@@ -236,17 +224,14 @@ mod win_cred {
             .collect()
     }
 
-    pub(super) fn exists(target: &str) -> bool {
+    pub(super) fn delete(target: &str) {
         let target_wide = encode_wide(target);
-        let mut cred_ptr: *mut std::ffi::c_void = ptr::null_mut();
         unsafe {
-            if CredReadW(target_wide.as_ptr(), CRED_TYPE_GENERIC, 0, &mut cred_ptr) != 0 {
-                if !cred_ptr.is_null() {
-                    CredFree(cred_ptr);
+            if CredDeleteW(target_wide.as_ptr(), CRED_TYPE_GENERIC, 0) == 0 {
+                let err = std::io::Error::last_os_error();
+                if err.raw_os_error() != Some(ERROR_NOT_FOUND) {
+                    log::warn!("清理系统凭据管理器（{target}）失败：{err}");
                 }
-                true
-            } else {
-                false
             }
         }
     }
@@ -292,16 +277,15 @@ pub(super) fn write_windows_keyring(creds: &SwitchCredentials) -> Result<(), Str
         LEGACY_KEYRING_USER,
         legacy_json.as_bytes(),
     )?;
-
-    let unified_flag_exists =
-        home_dir().is_some_and(|home| should_write_unified_keyring(&home.join(".gemini"), false));
-    if unified_flag_exists || win_cred::exists(UNIFIED_KEYRING_TARGET) {
-        let unified_json = build_unified_keyring_json(creds)?;
-        win_cred::write(
-            UNIFIED_KEYRING_TARGET,
-            UNIFIED_KEYRING_USER,
-            unified_json.as_bytes(),
-        )?;
+    // Wonton's refresh tokens belong to the legacy Antigravity OAuth client ID.
+    // Leaving the unified slot or its flag file active causes Antigravity v2.40+
+    // to call refreshUnifiedToken with a different client ID (~55 min later),
+    // failing with `oauth2: "unauthorized_client"`.
+    win_cred::delete(UNIFIED_KEYRING_TARGET);
+    if let Some(home) = home_dir()
+        && let Err(err) = clear_unified_session_flag(&home.join(".gemini"))
+    {
+        log::warn!("{err}");
     }
     Ok(())
 }

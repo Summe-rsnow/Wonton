@@ -1,8 +1,8 @@
 {
   "name": "Wonton",
   "id": "com.xcmm.wonton",
-  "version": "1.8.1",
-  "build": 18,
+  "version": "1.8.2",
+  "build": 19,
   "singleInstance": true,
   "icon": "assets/icon.png",
   "appearance": "system",

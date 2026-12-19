@@ -2,8 +2,8 @@ use std::path::Path;
 
 use super::config::{build_gui_args, chromium_args, env_vars};
 use super::credentials::{
-    build_keyring_json, build_unified_keyring_json, normalize_expiry_secs,
-    should_write_unified_keyring, unified_session_flag_path, write_file_credentials_to_dir,
+    build_keyring_json, clear_unified_session_flag, normalize_expiry_secs,
+    unified_session_flag_path, write_file_credentials_to_dir,
 };
 use super::detect::is_ide_path;
 use super::process::validate_cli_invocation;
@@ -219,7 +219,7 @@ fn builds_gui_args_with_per_target_isolation_and_toggle() {
 }
 
 #[test]
-fn builds_legacy_and_unified_keyring_payloads() {
+fn builds_legacy_keyring_payload_without_unified_flag() {
     let creds = SwitchCredentials {
         email: "user@gmail.com".to_owned(),
         access_token: "ya29.fresh".to_owned(),
@@ -240,32 +240,22 @@ fn builds_legacy_and_unified_keyring_payloads() {
     assert_eq!(legacy["token"]["token_type"], "Bearer");
     assert_eq!(legacy["token"]["expires_in"], 3599);
     assert!(legacy.get("unified").is_none());
-
-    let unified: serde_json::Value =
-        serde_json::from_str(&build_unified_keyring_json(&creds).expect("unified json"))
-            .expect("parse unified");
-    assert_eq!(unified["auth_method"], "consumer");
-    assert_eq!(unified["unified"], true);
-    assert_eq!(unified["id_token_email"], "user@gmail.com");
-    assert_eq!(unified["token"]["access_token"], "ya29.fresh");
-    assert_eq!(unified["token"]["refresh_token"], "1//0gFRESH");
-    assert_eq!(unified["token"]["token_type"], "Bearer");
-    assert!(unified["token"].get("expires_in").is_none());
-    assert!(unified.get("writer_id").is_none());
 }
 
 #[test]
-fn detects_unified_session_activation_by_flag_file_or_existing_cred() {
+fn clears_unified_session_flag_idempotently() {
     let dir = std::env::temp_dir().join(format!("wonton_unified_flag_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
 
-    assert!(!should_write_unified_keyring(&dir, false));
-    assert!(should_write_unified_keyring(&dir, true));
+    // Missing flag file is a clean no-op.
+    clear_unified_session_flag(&dir).expect("absent flag");
 
     let flag = unified_session_flag_path(&dir);
     std::fs::write(&flag, b"").unwrap();
-    assert!(should_write_unified_keyring(&dir, false));
+    assert!(flag.is_file());
+    clear_unified_session_flag(&dir).expect("remove flag");
+    assert!(!flag.exists());
 
     let _ = std::fs::remove_dir_all(&dir);
 }
