@@ -1522,7 +1522,7 @@ dependencies = [
 
 [[package]]
 name = "nsh-app-wonton"
-version = "1.8.0"
+version = "1.8.1"
 dependencies = [
  "base64",
  "bento",

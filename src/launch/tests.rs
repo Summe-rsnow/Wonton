@@ -1,7 +1,10 @@
 use std::path::Path;
 
 use super::config::{build_gui_args, chromium_args, env_vars};
-use super::credentials::write_file_credentials_to_dir;
+use super::credentials::{
+    build_keyring_json, build_unified_keyring_json, normalize_expiry_secs,
+    should_write_unified_keyring, unified_session_flag_path, write_file_credentials_to_dir,
+};
 use super::detect::is_ide_path;
 use super::process::validate_cli_invocation;
 use super::*;
@@ -213,4 +216,56 @@ fn builds_gui_args_with_per_target_isolation_and_toggle() {
         append_launch_arg_if_missing("--remote-debugging-port=0", "--remote-debugging-port=0"),
         "--remote-debugging-port=0"
     );
+}
+
+#[test]
+fn builds_legacy_and_unified_keyring_payloads() {
+    let creds = SwitchCredentials {
+        email: "user@gmail.com".to_owned(),
+        access_token: "ya29.fresh".to_owned(),
+        refresh_token: "1//0gFRESH".to_owned(),
+        expires_at_ms: 1_800_000_000_000,
+    };
+
+    assert_eq!(normalize_expiry_secs(1_800_000_000_000), 1_800_000_000);
+    assert_eq!(normalize_expiry_secs(1_800_000_000), 1_800_000_000);
+
+    let legacy: serde_json::Value =
+        serde_json::from_str(&build_keyring_json(&creds).expect("legacy json"))
+            .expect("parse legacy");
+    assert_eq!(legacy["auth_method"], "consumer");
+    assert_eq!(legacy["id_token_email"], "user@gmail.com");
+    assert_eq!(legacy["token"]["access_token"], "ya29.fresh");
+    assert_eq!(legacy["token"]["refresh_token"], "1//0gFRESH");
+    assert_eq!(legacy["token"]["token_type"], "Bearer");
+    assert_eq!(legacy["token"]["expires_in"], 3599);
+    assert!(legacy.get("unified").is_none());
+
+    let unified: serde_json::Value =
+        serde_json::from_str(&build_unified_keyring_json(&creds).expect("unified json"))
+            .expect("parse unified");
+    assert_eq!(unified["auth_method"], "consumer");
+    assert_eq!(unified["unified"], true);
+    assert_eq!(unified["id_token_email"], "user@gmail.com");
+    assert_eq!(unified["token"]["access_token"], "ya29.fresh");
+    assert_eq!(unified["token"]["refresh_token"], "1//0gFRESH");
+    assert_eq!(unified["token"]["token_type"], "Bearer");
+    assert!(unified["token"].get("expires_in").is_none());
+    assert!(unified.get("writer_id").is_none());
+}
+
+#[test]
+fn detects_unified_session_activation_by_flag_file_or_existing_cred() {
+    let dir = std::env::temp_dir().join(format!("wonton_unified_flag_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    assert!(!should_write_unified_keyring(&dir, false));
+    assert!(should_write_unified_keyring(&dir, true));
+
+    let flag = unified_session_flag_path(&dir);
+    std::fs::write(&flag, b"").unwrap();
+    assert!(should_write_unified_keyring(&dir, false));
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
