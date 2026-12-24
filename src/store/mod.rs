@@ -12,9 +12,10 @@ mod state;
 mod tests;
 
 pub(crate) use actions::{
-    add_account_by_oauth, add_tokens, check_for_updates_action, export_accounts_action,
-    import_accounts_action, import_local, launch_account_target, launch_target_app,
-    refresh_account_now, refresh_all, refresh_selected_or_all, test_proxy_action,
+    add_account_by_oauth, add_tokens, cancel_oauth, check_for_updates_action,
+    export_accounts_action, import_accounts_action, import_local, launch_account_target,
+    launch_target_app, oauth_waiting, refresh_account_now, refresh_all, refresh_selected_or_all,
+    test_proxy_action,
 };
 pub(crate) use bento::shell::NoticeTone as Tone;
 #[cfg(test)]

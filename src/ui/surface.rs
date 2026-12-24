@@ -137,6 +137,7 @@ pub(crate) fn search_field_with_ref(
                 .element_ref(&input_ref)
                 .value(value)
                 .on_change(on_change)
+                .auto_correct(false)
                 .placeholder(placeholder)
                 .app_class("placeholder:text-muted-foreground")
                 .label(accessibility_label)

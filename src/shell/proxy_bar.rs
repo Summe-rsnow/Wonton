@@ -76,6 +76,7 @@ pub(super) fn proxy_bar(
                     .on_submit(move |_: &str| save())
                     .element_ref(&host_input_ref)
                     .select_text_on_focus(true)
+                    .auto_correct(false)
                     .label("主机地址")
                     .w(px(136.0)),
                 )
@@ -91,6 +92,7 @@ pub(super) fn proxy_bar(
                     })
                     .on_submit(move |_: &str| save())
                     .select_text_on_focus(true)
+                    .auto_correct(false)
                     .label("端口")
                     .w(px(64.0)),
                 ),

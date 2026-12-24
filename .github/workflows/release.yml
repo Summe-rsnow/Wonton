@@ -11,12 +11,12 @@ permissions:
 
 jobs:
   windows:
-    uses: Summe-rsnow/Bento/.github/workflows/reusable-release-windows.yml@v2.1.4
+    uses: Summe-rsnow/Bento/.github/workflows/reusable-release-windows.yml@v2.2.0
     with:
       exe-name: Wonton.exe
       autostart-id: com.xcmm.wonton
       autostart-name: Wonton
-      nsh-version: v0.10.0
+      nsh-version: v0.11.0
       customize-innosetup: true
       min-windows: "10.0.19041"
       upload-release: true

@@ -92,18 +92,27 @@ fn oauth_panel() -> impl IntoElement {
                 .text_xs()
                 .text_color(move || text_color_role(TextRole::Secondary)),
         )
-        .child(view().flex_row().child(action_busy(
-            ButtonKind::Primary,
-            move || {
-                if store::busy() {
-                    "等待授权…"
-                } else {
-                    "打开授权页面"
-                }
-            },
-            store::busy,
-            store::add_account_by_oauth,
-        )))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(action_busy(
+                    ButtonKind::Primary,
+                    move || {
+                        if store::busy() {
+                            "等待授权…"
+                        } else {
+                            "打开授权页面"
+                        }
+                    },
+                    store::busy,
+                    store::add_account_by_oauth,
+                ))
+                .child(when(store::oauth_waiting, || {
+                    action(ButtonKind::Secondary, "取消授权", store::cancel_oauth)
+                })),
+        )
 }
 
 fn token_panel(tokens: Signal<String>) -> impl IntoElement {
@@ -120,6 +129,7 @@ fn token_panel(tokens: Signal<String>) -> impl IntoElement {
                 r#"1//0g…   或   [{"refresh_token":"1//0g…"}]"#,
                 move |text: &str| tokens.set(text.to_owned()),
             )
+            .auto_correct(false)
             .label("手动输入 Refresh Token")
             .select_text_on_focus(true),
         )

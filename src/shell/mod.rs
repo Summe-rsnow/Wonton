@@ -15,7 +15,7 @@ use bento::shell::{
     close_behavior_submenu, confirm_close_dialog, remember_window_placement,
     restore_and_focus_window, toggle_window_fullscreen,
 };
-use nsh_core::element::desktop::{MenuItem, current_window, quit, set_tray, tray};
+use nsh_core::element::desktop::{MenuItem, Tray, WindowRef, current_window, quit, set_tray, tray};
 use nsh_core::keymap::When;
 use nsh_core::prelude::*;
 use nsh_core::time::unix_ms;
@@ -60,41 +60,39 @@ pub(crate) fn Screen() -> impl IntoElement {
         close_prompt_open.set(true);
     });
     {
-        let tray_close_behavior = computed(store::close_behavior);
-        let win_click = main_window.clone();
-        let win_menu = main_window.clone();
-        let win_about = main_window.clone();
-        // Memoize `close_behavior` via `computed` so unrelated mutations on the
-        // monolithic `State` signal (`busy`, `refreshing_ids`, `import_progress`,
-        // `accounts`, selection) never re-run `set_tray` and invalidate Win32
-        // tray menu IDs while `TrackPopupMenuEx` is open.
-        effect(move || {
-            let behavior = tray_close_behavior.get();
+        fn build_wonton_tray(win: WindowRef, about_dialog_open: Signal<bool>) -> Tray {
+            let behavior = untracked(store::close_behavior);
             let tooltip = format!("Wonton v{}", crate::APP_VERSION);
-            let win_on_click = win_click.clone();
-            let win_on_show = win_menu.clone();
-            let win_on_about = win_about.clone();
-            set_tray(
-                tray()
-                    .icon(icons::tray_icon_src())
-                    .tooltip(tooltip)
-                    .on_click(move |_| restore_and_focus_window(&win_on_click))
-                    .menu([
-                        MenuItem::new("显示主窗口")
-                            .on_select(move || restore_and_focus_window(&win_on_show)),
-                        MenuItem::new("刷新全部账号").on_select(store::refresh_all),
-                        MenuItem::new("关于与检查更新…").on_select(move || {
-                            restore_and_focus_window(&win_on_about);
-                            about_dialog_open.set(true);
-                        }),
-                        MenuItem::separator(),
-                        autostart_tray_item(),
-                        close_behavior_submenu(behavior, store::set_close_behavior),
-                        MenuItem::separator(),
-                        MenuItem::new("退出 Wonton").on_select(quit),
-                    ]),
-            );
-        });
+            let win_on_click = win.clone();
+            let win_on_show = win.clone();
+            let win_on_about = win.clone();
+            let win_on_open = win;
+            tray()
+                .icon(icons::tray_icon_src())
+                .tooltip(tooltip)
+                .on_click(move |_| restore_and_focus_window(&win_on_click))
+                .on_menu_open(move || {
+                    set_tray(build_wonton_tray(win_on_open.clone(), about_dialog_open));
+                })
+                .menu([
+                    MenuItem::new("显示主窗口")
+                        .on_select(move || restore_and_focus_window(&win_on_show)),
+                    MenuItem::new("刷新全部账号").on_select(store::refresh_all),
+                    MenuItem::new("关于与检查更新…").on_select(move || {
+                        restore_and_focus_window(&win_on_about);
+                        about_dialog_open.set(true);
+                    }),
+                    MenuItem::separator(),
+                    autostart_tray_item(),
+                    close_behavior_submenu(behavior, store::set_close_behavior),
+                    MenuItem::separator(),
+                    MenuItem::new("退出 Wonton").on_select(quit),
+                ])
+        }
+
+        // Refresh tray menu dynamically on `on_menu_open` so state changes never
+        // rebuild the menu or invalidate Win32 menu IDs while `TrackPopupMenuEx` is open.
+        set_tray(build_wonton_tray(main_window.clone(), about_dialog_open));
     }
     cleanup(|| set_tray(None));
 

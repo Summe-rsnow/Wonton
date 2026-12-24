@@ -8,10 +8,11 @@ use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use bento::shell::WindowProgressState;
-use nsh_core::file_dialog::{FileFilter, OpenDialog, SaveDialog};
+use nsh_core::file_dialog::FileFilter;
 use nsh_core::prelude::*;
 use nsh_core::time::unix_ms;
 use ring::rand::{SecureRandom, SystemRandom};
@@ -259,16 +260,42 @@ fn escape_html(raw: &str) -> String {
         .replace('"', "&quot;")
 }
 
+#[derive(Default, Clone, Copy)]
+struct OAuthWaitingState(bool);
+
+static OAUTH_CANCEL: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn oauth_waiting() -> bool {
+    try_global::<OAuthWaitingState>()
+        .map(|s| s.get().0)
+        .unwrap_or(false)
+}
+
+fn set_oauth_waiting(waiting: bool) {
+    if let Some(sig) = try_global::<OAuthWaitingState>() {
+        sig.set(OAuthWaitingState(waiting));
+    }
+}
+
+pub(crate) fn cancel_oauth() {
+    OAUTH_CANCEL.store(true, Ordering::Release);
+    set_notice("正在取消授权…", Tone::Info);
+}
+
 /// Opens the browser, waits for Google's redirect on a loopback port, and
 /// adds the account it belongs to.
 pub(crate) fn add_account_by_oauth() {
     let Some(proxy) = resolve_proxy_or_notify() else {
         return;
     };
+    OAUTH_CANCEL.store(false, Ordering::Release);
+    set_oauth_waiting(true);
     set_busy(true);
     set_notice("等待浏览器授权…", Tone::Info);
     spawn(async move {
-        match login(proxy).await {
+        let outcome = login(proxy).await;
+        set_oauth_waiting(false);
+        match outcome {
             Ok((email, id)) => {
                 set_busy(false);
                 set_notice(format!("已添加 {email}"), Tone::Ok);
@@ -315,6 +342,9 @@ fn wait_for_code(listener: TcpListener, expected_state: &str) -> Result<String, 
         .map_err(|e| format!("无法设置监听超时：{e}"))?;
     let started = std::time::Instant::now();
     loop {
+        if OAUTH_CANCEL.load(Ordering::Acquire) {
+            return Err("已取消授权".to_owned());
+        }
         if started.elapsed() > Duration::from_secs(300) {
             return Err("等待授权超时".to_owned());
         }
@@ -360,7 +390,7 @@ fn wait_for_code(listener: TcpListener, expected_state: &str) -> Result<String, 
                 }
             }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(200));
+                std::thread::sleep(Duration::from_millis(100));
             }
             Err(error) => return Err(format!("接收回调失败：{error}")),
         }
@@ -594,11 +624,11 @@ pub(crate) fn export_accounts_action(single_id: Option<u32>) {
     let count = items.len();
     let default_name = crate::format::default_export_filename(unix_ms() as i64);
     spawn(async move {
-        let dialog = SaveDialog::new()
+        let dialog = file_dialog()
             .file_name(&default_name)
             .filter(FileFilter::new("JSON", ["json"]))
             .title("导出账号");
-        let path = match pick_save_path(dialog).await {
+        let path = match dialog.save_file().await {
             Ok(Some(path)) => path,
             Ok(None) => return,
             Err(error) => {
@@ -637,12 +667,11 @@ pub(crate) fn import_accounts_action() {
     };
     set_busy(true);
     spawn(async move {
-        let dialog = OpenDialog::files()
+        let dialog = file_dialog()
             .filter(FileFilter::new("JSON", ["json"]))
             .title("导入账号");
-        let path = match pick_paths(dialog).await {
-            Ok(Some(paths)) => paths.into_iter().next(),
-            Ok(None) => None,
+        let path = match dialog.open_file().await {
+            Ok(path) => path,
             Err(error) => {
                 set_busy(false);
                 set_notice(format!("打开文件选择器失败：{error}"), Tone::Bad);

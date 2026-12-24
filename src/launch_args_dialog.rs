@@ -261,6 +261,7 @@ fn target_panel(
                             validation_error.set(None);
                         },
                     )
+                    .auto_correct(false)
                     .label(target_tab.input_label()),
                 ),
         )
