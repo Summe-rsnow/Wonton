@@ -549,6 +549,31 @@ fn agent_cache_stays_bounded_under_distinct_proxies() {
     );
 }
 
+#[test]
+fn retryable_io_error_matches_stale_tls_and_socket_drops_only() {
+    for err in [
+        "unexpected end of file",
+        "unexpected EOF",
+        "peer closed connection without sending TLS close_notify",
+        "Connection reset by peer",
+        "broken pipe",
+        "connection aborted",
+        "你的主机中的软件中止了一个已建立的连接。 (os error 10053)",
+        "远程主机强迫关闭了一个现有的连接。 (os error 10054)",
+        "CONNECT proxy failed: proxy server did not respond",
+    ] {
+        assert!(is_retryable_io_error(err), "should retry: {err}");
+    }
+    for err in [
+        "HTTP 400 invalid_grant",
+        "HTTP 401 Unauthorized",
+        "invalid peer certificate",
+        "connection refused",
+    ] {
+        assert!(!is_retryable_io_error(err), "should not retry: {err}");
+    }
+}
+
 mod proxy_request_tests {
     use super::*;
 
@@ -684,6 +709,82 @@ mod proxy_request_tests {
             request_line.contains("CONNECT www.gstatic.com:443"),
             "{request_line}"
         );
+    }
+
+    #[test]
+    fn request_and_probe_retry_once_after_stale_connection_drop() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        let port = listener.local_addr().expect("address").port();
+        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hits_thread = hits.clone();
+        let server = std::thread::spawn(move || {
+            for idx in 0..4 {
+                let (mut stream, _) = listener.accept().expect("a connection");
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                let mut req_buf = Vec::new();
+                let mut chunk = [0_u8; 512];
+                while !req_buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match std::io::Read::read(&mut stream, &mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => req_buf.extend_from_slice(&chunk[..n]),
+                    }
+                }
+                let count = hits_thread.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                if idx % 2 == 0 {
+                    // Simulate a stale keep-alive / abrupt proxy disconnect on the first attempt.
+                    drop(stream);
+                    continue;
+                }
+                if req_buf.starts_with(b"CONNECT ") {
+                    let _ = std::io::Write::write_all(
+                        &mut stream,
+                        b"HTTP/1.1 200 Connection Established\r\n\r\n",
+                    );
+                    let _ = std::io::Write::flush(&mut stream);
+                    req_buf.clear();
+                    while !req_buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match std::io::Read::read(&mut stream, &mut chunk) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => req_buf.extend_from_slice(&chunk[..n]),
+                        }
+                    }
+                }
+                let body = if count == 2 { "recovered" } else { "" };
+                let status = if count == 2 {
+                    "200 OK"
+                } else {
+                    "204 No Content"
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = std::io::Write::write_all(&mut stream, resp.as_bytes());
+                let _ = std::io::Write::flush(&mut stream);
+                let _ = stream.shutdown(std::net::Shutdown::Write);
+                while let Ok(n) = std::io::Read::read(&mut stream, &mut chunk) {
+                    if n == 0 {
+                        break;
+                    }
+                }
+            }
+        });
+
+        let proxy = ProxyConfig {
+            enabled: true,
+            protocol: "http".to_owned(),
+            host: "127.0.0.1".to_owned(),
+            port,
+        };
+        let (status, body) = request("GET", "http://example.test/ok", &[], None, &proxy)
+            .expect("request should recover on retry");
+        assert_eq!(status, 200);
+        assert_eq!(body, "recovered");
+
+        let _latency = probe_proxy_url("http://example.test/generate_204", &proxy)
+            .expect("probe should recover on retry");
+        server.join().unwrap();
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 4);
     }
 
     #[test]

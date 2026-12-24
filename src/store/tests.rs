@@ -16,9 +16,10 @@ use super::persistence::{
 };
 use super::quota::{is_dead_token, merge_quota_models};
 use super::state::{
-    Account, State, Tone, account_card_view, account_count, filter_selected_account_ids,
-    last_used_email, mark_last_used_account, move_account_in_list, notice, remove_accounts,
-    remove_accounts_from_state, select_export_items, set_proxy,
+    Account, State, Tone, account_card_view, account_count, commit_proxy_draft_if_dirty,
+    filter_selected_account_ids, last_used_email, mark_last_used_account, move_account_in_list,
+    notice, proxy, proxy_is_dirty, remove_accounts, remove_accounts_from_state,
+    select_export_items, set_proxy, set_proxy_draft_fields, set_proxy_enabled,
 };
 use crate::google::{AccountTier, ModelQuota};
 use crate::launch::{LaunchArgsConfig, ProxyConfig};
@@ -514,4 +515,49 @@ fn wonton_keymap_registry_defaults_reject_f11_detect_conflicts_and_roundtrip_jso
         restored.effective_shortcut(actions::SEARCH_FOCUS),
         Some("mod+f")
     );
+}
+
+#[test]
+fn proxy_draft_tracks_dirty_commits_valid_and_preserves_saved_on_invalid() {
+    #[component]
+    fn ProxyDraftDriver() -> impl IntoElement {
+        assert!(set_proxy(ProxyConfig {
+            enabled: true,
+            protocol: "http".to_owned(),
+            host: "127.0.0.1".to_owned(),
+            port: 7890,
+        }));
+        assert!(!proxy_is_dirty());
+
+        // Matching saved values keep draft clean.
+        set_proxy_draft_fields(" 127.0.0.1 ", " 7890 ");
+        assert!(!proxy_is_dirty());
+
+        // Invalid draft fails loudly without clobbering saved proxy.
+        set_proxy_draft_fields("127.0.0.1", "abc");
+        assert!(proxy_is_dirty());
+        assert!(commit_proxy_draft_if_dirty().is_err());
+        assert_eq!(proxy().port, 7890);
+
+        // In direct mode, invalid draft does not block or overwrite saved endpoint.
+        set_proxy_enabled(false);
+        let direct_cfg = commit_proxy_draft_if_dirty().expect("direct mode skips draft");
+        assert!(!direct_cfg.enabled);
+        assert_eq!(proxy().port, 7890);
+
+        // Re-enabling with a valid draft commits and clears dirty state.
+        set_proxy_enabled(true);
+        set_proxy_draft_fields("127.0.0.1", "17890");
+        assert!(proxy_is_dirty());
+        let committed = commit_proxy_draft_if_dirty().expect("commit valid draft");
+        assert_eq!(committed.port, 17890);
+        assert_eq!(proxy().port, 17890);
+        assert!(!proxy_is_dirty());
+        view()
+    }
+
+    let mut core = Core::new(ApproxTextEngine, size(px(640.0), px(480.0)));
+    core.set_storage(Some(MemoryStorage::new()));
+    core.mount_root(&Root::of::<ProxyDraftDriver>());
+    let _ = core.commit();
 }

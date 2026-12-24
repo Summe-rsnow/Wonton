@@ -6,9 +6,9 @@ use nsh_core::prelude::*;
 use crate::launch::{LaunchTarget, ProxyConfig};
 use crate::store::{self, Tone};
 use crate::ui::{
-    BorderRole, IconKind, SurfaceRole, TextRole, border_color, icon_action,
-    icon_action_spinning_with_tip, icon_action_with_tip, icons, surface_color, text_color_role,
-    text_field, toggle_switch, toolbar_separator,
+    BorderRole, IconKind, SurfaceRole, TextRole, ValueTone, border_color, icon_action,
+    icon_action_spinning_with_tip, icon_action_with_tip, icons, status_badge, surface_color,
+    text_color_role, text_field, toggle_switch, toolbar_separator,
 };
 
 pub(super) fn proxy_bar(
@@ -70,8 +70,10 @@ pub(super) fn proxy_bar(
                 .duration(move || effective_duration_for(MotionToken::Hover))
                 .child(
                     text_field(host, "127.0.0.1", move |text: &str| {
-                        host.set(text.to_owned())
+                        host.set(text.to_owned());
+                        store::set_proxy_draft_fields(text, &port.get_untracked());
                     })
+                    .on_submit(move |_: &str| save())
                     .element_ref(&host_input_ref)
                     .select_text_on_focus(true)
                     .label("主机地址")
@@ -83,10 +85,14 @@ pub(super) fn proxy_bar(
                         .text_color(move || text_color_role(TextRole::Secondary)),
                 )
                 .child(
-                    text_field(port, "7890", move |text: &str| port.set(text.to_owned()))
-                        .select_text_on_focus(true)
-                        .label("端口")
-                        .w(px(64.0)),
+                    text_field(port, "7890", move |text: &str| {
+                        port.set(text.to_owned());
+                        store::set_proxy_draft_fields(&host.get_untracked(), text);
+                    })
+                    .on_submit(move |_: &str| save())
+                    .select_text_on_focus(true)
+                    .label("端口")
+                    .w(px(64.0)),
                 ),
         )
         .child(
@@ -112,10 +118,19 @@ pub(super) fn proxy_bar(
                     IconKind::Secondary,
                     icons::SAVE,
                     "保存",
-                    "保存代理设置",
+                    move || {
+                        if store::proxy_is_dirty() {
+                            "保存代理设置（有未保存修改）"
+                        } else {
+                            "保存代理设置"
+                        }
+                    },
                     || false,
                     save,
-                )),
+                ))
+                .child(when(store::proxy_is_dirty, || {
+                    status_badge("未保存", ValueTone::Warn)
+                })),
         )
         .child(view().flex_1())
         .child(

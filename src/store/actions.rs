@@ -19,14 +19,24 @@ use ring::rand::{SecureRandom, SystemRandom};
 use super::quota::{access_token, refresh_account, set_token};
 use super::state::{
     ImportProgress, Tone, account_by_id, account_count, account_ids, busy, clear_notice,
-    clear_selection, clear_taskbar_progress, export_items, insert_account, is_account_refreshing,
-    launch_args, mark_last_used_account, proxy, proxy_testing, selected_account_ids,
-    set_account_refreshing, set_busy, set_import_progress, set_notice, set_proxy_testing,
-    set_switching_account_id, set_taskbar_progress, set_update_status, switching_account_id,
-    update_checking,
+    clear_selection, clear_taskbar_progress, commit_proxy_draft_if_dirty, export_items,
+    insert_account, is_account_refreshing, launch_args, mark_last_used_account, proxy,
+    proxy_testing, selected_account_ids, set_account_refreshing, set_busy, set_import_progress,
+    set_notice, set_proxy_testing, set_switching_account_id, set_taskbar_progress,
+    set_update_status, switching_account_id, update_checking,
 };
 use crate::google::{self, ImportEntry, OAuthCallback};
 use crate::launch;
+
+fn resolve_proxy_or_notify() -> Option<launch::ProxyConfig> {
+    match commit_proxy_draft_if_dirty() {
+        Ok(config) => Some(config),
+        Err(error) => {
+            set_notice(error, Tone::Bad);
+            None
+        }
+    }
+}
 
 /// Runs `items` through up to `max_concurrency` staggered async workers,
 /// invoking `on_progress` after each item and `on_done` once the last finishes.
@@ -115,6 +125,9 @@ pub(crate) fn refresh_selected_or_all() {
         set_notice("还没有账号", Tone::Info);
         return;
     }
+    if resolve_proxy_or_notify().is_none() {
+        return;
+    }
     let selected = selected_account_ids();
     if selected.is_empty() {
         refresh_ids(account_ids(), false);
@@ -130,6 +143,9 @@ pub(crate) fn refresh_all() {
     }
     if account_count() == 0 {
         set_notice("还没有账号", Tone::Info);
+        return;
+    }
+    if resolve_proxy_or_notify().is_none() {
         return;
     }
     refresh_ids(account_ids(), false);
@@ -191,11 +207,13 @@ pub(crate) fn add_tokens(text: String) {
         set_notice("没有识别到 refresh_token", Tone::Bad);
         return;
     }
+    let Some(proxy) = resolve_proxy_or_notify() else {
+        return;
+    };
     let total = tokens.len();
     set_busy(true);
     update_batch_taskbar_progress(0, total);
     spawn(async move {
-        let proxy = proxy();
         let mut added = 0;
         let mut failed = Vec::new();
         for (idx, token) in tokens.into_iter().enumerate() {
@@ -244,10 +262,13 @@ fn escape_html(raw: &str) -> String {
 /// Opens the browser, waits for Google's redirect on a loopback port, and
 /// adds the account it belongs to.
 pub(crate) fn add_account_by_oauth() {
+    let Some(proxy) = resolve_proxy_or_notify() else {
+        return;
+    };
     set_busy(true);
     set_notice("等待浏览器授权…", Tone::Info);
     spawn(async move {
-        match login().await {
+        match login(proxy).await {
             Ok((email, id)) => {
                 set_busy(false);
                 set_notice(format!("已添加 {email}"), Tone::Ok);
@@ -262,8 +283,7 @@ pub(crate) fn add_account_by_oauth() {
 }
 
 /// The whole browser flow: listen, open, wait, exchange, read the e-mail.
-async fn login() -> Result<(String, u32), String> {
-    let proxy = proxy();
+async fn login(proxy: launch::ProxyConfig) -> Result<(String, u32), String> {
     let listener =
         TcpListener::bind("127.0.0.1:0").map_err(|e| format!("无法监听本地端口：{e}"))?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
@@ -350,6 +370,9 @@ fn wait_for_code(listener: TcpListener, expected_state: &str) -> Result<String, 
 /// Imports the account already signed in on this machine, from the app's
 /// own database.
 pub(crate) fn import_local() {
+    let Some(proxy) = resolve_proxy_or_notify() else {
+        return;
+    };
     set_busy(true);
     set_notice("正在读取本机数据库…", Tone::Info);
     spawn(async move {
@@ -365,7 +388,6 @@ pub(crate) fn import_local() {
                 return;
             }
         };
-        let proxy = proxy();
         match google::refresh_with_rate_retry(&token, proxy.clone()).await {
             Ok(tokens) => match google::email(&tokens.access_token, proxy).await {
                 Ok(email) => {
@@ -412,11 +434,9 @@ pub(crate) fn test_proxy_action(config: launch::ProxyConfig) {
 /// with its configured custom launch arguments, without switching credentials.
 pub(crate) fn launch_target_app(target: launch::LaunchTarget) {
     clear_notice();
-    let proxy_cfg = proxy();
-    if let Err(error) = proxy_cfg.validate() {
-        set_notice(error, Tone::Bad);
+    let Some(proxy_cfg) = resolve_proxy_or_notify() else {
         return;
-    }
+    };
     let args_cfg = launch_args();
     if let Err(error) = args_cfg.validate_target(target) {
         set_notice(error, Tone::Bad);
@@ -455,11 +475,9 @@ pub(crate) fn launch_account_target(id: u32, target: launch::LaunchTarget) {
     let Some(account) = account_by_id(id) else {
         return;
     };
-    let proxy_cfg = proxy();
-    if let Err(error) = proxy_cfg.validate() {
-        set_notice(error, Tone::Bad);
+    let Some(proxy_cfg) = resolve_proxy_or_notify() else {
         return;
-    }
+    };
     let args_cfg = launch_args();
     if let Err(error) = args_cfg.validate_target(target) {
         set_notice(error, Tone::Bad);
@@ -538,6 +556,9 @@ pub(crate) fn refresh_account_now(id: u32) {
     if is_account_refreshing(id) {
         return;
     }
+    if resolve_proxy_or_notify().is_none() {
+        return;
+    }
     set_account_refreshing(id, true);
     spawn(async move {
         refresh_account(id).await;
@@ -611,6 +632,9 @@ pub(crate) fn import_accounts_action() {
     if busy() {
         return;
     }
+    let Some(proxy_cfg) = resolve_proxy_or_notify() else {
+        return;
+    };
     set_busy(true);
     spawn(async move {
         let dialog = OpenDialog::files()
@@ -653,12 +677,11 @@ pub(crate) fn import_accounts_action() {
             }
         };
 
-        run_batch_import(entries);
+        run_batch_import(entries, proxy_cfg);
     });
 }
 
-fn run_batch_import(entries: Vec<ImportEntry>) {
-    let proxy_cfg = proxy();
+fn run_batch_import(entries: Vec<ImportEntry>, proxy_cfg: launch::ProxyConfig) {
     let success_count = Rc::new(RefCell::new(0_usize));
     let success_prog = Rc::clone(&success_count);
     let success_done = Rc::clone(&success_count);

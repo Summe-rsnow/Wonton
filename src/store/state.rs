@@ -101,6 +101,61 @@ struct MainWindowSlot(Option<nsh_core::element::desktop::WindowRef>);
 #[derive(Clone, Default)]
 struct SearchQuerySlot(String);
 
+#[derive(Clone, Default)]
+struct ProxyDraftSlot(Option<(String, String)>);
+
+fn proxy_draft_slot() -> Signal<ProxyDraftSlot> {
+    global::<ProxyDraftSlot>()
+}
+
+/// Tracks unsaved host/port edits from the proxy toolbar without invalidating
+/// unrelated `State` subscribers (such as tray or account list).
+pub(crate) fn set_proxy_draft_fields(host: &str, port: &str) {
+    let trimmed_host = host.trim().to_owned();
+    let trimmed_port = port.trim().to_owned();
+    let matches_saved = state().with_untracked(|state| {
+        state.proxy.host == trimmed_host && state.proxy.port.to_string() == trimmed_port
+    });
+    if matches_saved {
+        proxy_draft_slot().set(ProxyDraftSlot(None));
+    } else {
+        proxy_draft_slot().set(ProxyDraftSlot(Some((trimmed_host, trimmed_port))));
+    }
+}
+
+/// Whether the proxy toolbar currently holds unsaved host/port edits (tracked where read).
+pub(crate) fn proxy_is_dirty() -> bool {
+    proxy_draft_slot().with(|slot| slot.0.is_some())
+}
+
+pub(super) fn clear_proxy_draft() {
+    proxy_draft_slot().set(ProxyDraftSlot(None));
+}
+
+/// Validates and persists any pending unsaved host/port draft when proxy mode is enabled.
+/// Prevents actions (launch, switch, refresh, add/import) from silently using a stale saved proxy.
+pub(crate) fn commit_proxy_draft_if_dirty() -> Result<ProxyConfig, String> {
+    let saved = state().with_untracked(|state| state.proxy.clone());
+    let Some((host, port_text)) = proxy_draft_slot().with_untracked(|slot| slot.0.clone()) else {
+        saved.validate()?;
+        return Ok(saved);
+    };
+    if !saved.enabled {
+        return Ok(saved);
+    }
+    let candidate = ProxyConfig {
+        enabled: saved.enabled,
+        protocol: "http".to_owned(),
+        host,
+        port: port_text.parse::<u16>().unwrap_or(0),
+    };
+    candidate.validate()?;
+    if !set_proxy(candidate.clone()) {
+        return Err("保存代理设置失败".to_owned());
+    }
+    Ok(candidate)
+}
+
 fn search_slot() -> Signal<SearchQuerySlot> {
     global::<SearchQuerySlot>()
 }
@@ -541,6 +596,7 @@ pub(super) fn select_export_items(
 /// Saves the proxy the fields describe; the form validates before calling.
 pub(crate) fn set_proxy(proxy: ProxyConfig) -> bool {
     state().update(|state| state.proxy = proxy);
+    clear_proxy_draft();
     save()
 }
 

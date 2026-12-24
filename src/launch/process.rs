@@ -4,7 +4,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::config::{build_gui_args, env_vars, has_unsafe_shell_metachars, validate_launch_arg};
+use super::config::{
+    apply_proxy_env, build_gui_args, has_unsafe_shell_metachars, validate_launch_arg,
+};
 use super::credentials::write_file_credentials;
 #[cfg(windows)]
 use super::credentials::write_windows_keyring;
@@ -13,6 +15,8 @@ use super::{LaunchArgsConfig, LaunchOutcome, LaunchTarget, ProxyConfig, SwitchCr
 
 /// Starts the specified Antigravity client (`Classic`, `Ide`, or `Cli`) behind
 /// `proxy` with optional custom `launch_args`, without altering account credentials.
+/// Closes stale GUI instances of `target` first so single-instance forwarding
+/// cannot silently drop the new proxy flags or environment variables.
 pub fn launch_target(
     target: LaunchTarget,
     proxy: &ProxyConfig,
@@ -25,11 +29,15 @@ pub fn launch_target(
             let exe = detect_target_for(LaunchTarget::Classic).ok_or_else(|| {
                 "没有找到 Antigravity.exe，请确认已安装或已改到默认目录".to_owned()
             })?;
+            #[cfg(windows)]
+            close_processes_matching_exe(&exe);
             spawn_gui(&exe, proxy, &extra_args)
         }
         LaunchTarget::Ide => {
             let exe = detect_target_for(LaunchTarget::Ide)
                 .ok_or_else(|| "没有找到 Antigravity IDE，请确认已安装".to_owned())?;
+            #[cfg(windows)]
+            close_processes_matching_exe(&exe);
             spawn_gui(&exe, proxy, &extra_args)
         }
         LaunchTarget::Cli => {
@@ -108,8 +116,8 @@ fn spawn_gui(target: &Path, proxy: &ProxyConfig, extra_args: &[String]) -> Resul
     let mut command = Command::new(target);
     command
         .args(build_gui_args(proxy, extra_args))
-        .envs(env_vars(proxy))
         .current_dir(directory);
+    apply_proxy_env(&mut command, proxy);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -146,10 +154,8 @@ fn spawn_cli_console(
     let directory =
         home_dir().unwrap_or_else(|| cli.parent().map(PathBuf::from).unwrap_or_default());
     let mut command = Command::new(cli);
-    command
-        .args(extra_args)
-        .envs(env_vars(proxy))
-        .current_dir(directory);
+    command.args(extra_args).current_dir(directory);
+    apply_proxy_env(&mut command, proxy);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -162,6 +168,35 @@ fn spawn_cli_console(
         .map_err(|e| format!("启动 CLI 失败：{e}"))
 }
 
+fn normalize_exe_path(path: &Path) -> String {
+    let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    canonical
+        .to_string_lossy()
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_ascii_lowercase()
+}
+
+/// Returns `true` when `candidate_exe` is either `target_exe` itself or a
+/// helper executable inside `target_exe`'s `<install_dir>/resources/bin/`
+/// directory (e.g., `language_server.exe`, `agy-desktop-helper.exe`, `agy-desktop-rtc.exe`).
+pub(super) fn should_terminate_process(candidate_exe: &Path, target_exe: &Path) -> bool {
+    let candidate_norm = normalize_exe_path(candidate_exe);
+    let target_norm = normalize_exe_path(target_exe);
+    if candidate_norm == target_norm {
+        return true;
+    }
+    let Some(parent) = target_exe.parent() else {
+        return false;
+    };
+    let parent_norm = normalize_exe_path(parent);
+    if parent_norm.is_empty() || parent_norm.ends_with(':') {
+        return false;
+    }
+    let bin_prefix = format!("{parent_norm}/resources/bin/");
+    candidate_norm.starts_with(&bin_prefix)
+}
+
 #[cfg(windows)]
 fn close_processes_matching_exe(target_exe: &Path) {
     use std::os::windows::process::CommandExt;
@@ -170,6 +205,8 @@ fn close_processes_matching_exe(target_exe: &Path) {
     const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const INVALID_HANDLE: isize = -1;
+    const WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(2000);
+    const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
 
     #[repr(C)]
     struct ProcessEntry32W {
@@ -200,45 +237,30 @@ fn close_processes_matching_exe(target_exe: &Path) {
         fn CloseHandle(handle: isize) -> i32;
     }
 
-    let Some(target_file) = target_exe.file_name().and_then(|s| s.to_str()) else {
-        return;
-    };
-    let canonical_target = target_exe
-        .canonicalize()
-        .unwrap_or_else(|_| target_exe.to_path_buf())
-        .to_string_lossy()
-        .to_lowercase();
     let self_pid = std::process::id();
-    let mut matching_pids = Vec::new();
-
-    unsafe {
-        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        if snapshot == 0 || snapshot == INVALID_HANDLE {
-            return;
-        }
-        let mut entry = ProcessEntry32W {
-            dw_size: std::mem::size_of::<ProcessEntry32W>() as u32,
-            cnt_usage: 0,
-            th32_process_id: 0,
-            th32_default_heap_id: 0,
-            th32_module_id: 0,
-            cnt_threads: 0,
-            th32_parent_process_id: 0,
-            pc_pri_class_base: 0,
-            dw_flags: 0,
-            sz_exe_file: [0; 260],
-        };
-        if Process32FirstW(snapshot, &mut entry) != 0 {
-            loop {
-                let pid = entry.th32_process_id;
-                if pid != 0 && pid != self_pid {
-                    let end = entry
-                        .sz_exe_file
-                        .iter()
-                        .position(|&c| c == 0)
-                        .unwrap_or(260);
-                    let exe_name = String::from_utf16_lossy(&entry.sz_exe_file[..end]);
-                    if exe_name.eq_ignore_ascii_case(target_file) {
+    let find_matching_pids = || -> Vec<u32> {
+        let mut matching_pids = Vec::new();
+        unsafe {
+            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snapshot == 0 || snapshot == INVALID_HANDLE {
+                return matching_pids;
+            }
+            let mut entry = ProcessEntry32W {
+                dw_size: std::mem::size_of::<ProcessEntry32W>() as u32,
+                cnt_usage: 0,
+                th32_process_id: 0,
+                th32_default_heap_id: 0,
+                th32_module_id: 0,
+                cnt_threads: 0,
+                th32_parent_process_id: 0,
+                pc_pri_class_base: 0,
+                dw_flags: 0,
+                sz_exe_file: [0; 260],
+            };
+            if Process32FirstW(snapshot, &mut entry) != 0 {
+                loop {
+                    let pid = entry.th32_process_id;
+                    if pid != 0 && pid != self_pid {
                         let proc_handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
                         if proc_handle != 0 {
                             let mut buf = [0u16; 1024];
@@ -250,28 +272,25 @@ fn close_processes_matching_exe(target_exe: &Path) {
                                 &mut len,
                             ) != 0
                             {
-                                let full_path =
-                                    String::from_utf16_lossy(&buf[..len as usize]).to_lowercase();
-                                let normalized = PathBuf::from(&full_path)
-                                    .canonicalize()
-                                    .map(|p| p.to_string_lossy().to_lowercase())
-                                    .unwrap_or(full_path);
-                                if normalized == canonical_target {
+                                let full_path = String::from_utf16_lossy(&buf[..len as usize]);
+                                if should_terminate_process(Path::new(&full_path), target_exe) {
                                     matching_pids.push(pid);
                                 }
                             }
                             let _ = CloseHandle(proc_handle);
                         }
                     }
-                }
-                if Process32NextW(snapshot, &mut entry) == 0 {
-                    break;
+                    if Process32NextW(snapshot, &mut entry) == 0 {
+                        break;
+                    }
                 }
             }
+            let _ = CloseHandle(snapshot);
         }
-        let _ = CloseHandle(snapshot);
-    }
+        matching_pids
+    };
 
+    let matching_pids = find_matching_pids();
     if matching_pids.is_empty() {
         return;
     }
@@ -281,5 +300,11 @@ fn close_processes_matching_exe(target_exe: &Path) {
             .creation_flags(CREATE_NO_WINDOW)
             .output();
     }
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    let started = std::time::Instant::now();
+    while started.elapsed() < WAIT_TIMEOUT {
+        if find_matching_pids().is_empty() {
+            return;
+        }
+        std::thread::sleep(POLL_INTERVAL);
+    }
 }

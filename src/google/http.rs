@@ -33,9 +33,31 @@ static AGENT_CACHE: OnceLock<AgentCache> = OnceLock::new();
 pub(super) fn is_retryable_io_error(error: &str) -> bool {
     let lower = error.to_lowercase();
     lower.contains("unexpected end of file")
+        || lower.contains("unexpected eof")
+        || lower.contains("close_notify")
         || lower.contains("connection reset")
         || lower.contains("broken pipe")
         || lower.contains("connection aborted")
+        || lower.contains("proxy server did not respond")
+        || lower.contains("os error 10053")
+        || lower.contains("os error 10054")
+        || lower.contains("os error 10058")
+        || lower.contains("os error 109")
+        || lower.contains("os error 232")
+}
+
+fn is_retryable_ureq_error(error: &ureq::Error) -> bool {
+    match error {
+        ureq::Error::Io(io_err) => matches!(
+            io_err.kind(),
+            std::io::ErrorKind::UnexpectedEof
+                | std::io::ErrorKind::ConnectionReset
+                | std::io::ErrorKind::ConnectionAborted
+                | std::io::ErrorKind::BrokenPipe
+        ),
+        ureq::Error::ConnectProxyFailed(msg) => is_retryable_io_error(msg),
+        _ => is_retryable_io_error(&error.to_string()),
+    }
 }
 
 /// Calls a Cloud Code internal endpoint synchronously in `QUOTA_HOSTS` order.
@@ -60,11 +82,7 @@ fn post_cloudcode_sync(
             let (status, text) = match request("POST", &url, &headers, Some(body), proxy) {
                 Ok(response) => response,
                 Err(error) => {
-                    let retryable = attempt == 0 && is_retryable_io_error(&error);
                     last_error = error;
-                    if retryable {
-                        continue;
-                    }
                     break;
                 }
             };
@@ -232,6 +250,34 @@ pub(super) fn cached_agent(
     Ok(agent)
 }
 
+pub(super) fn evict_cached_agent(proxy_url: Option<&str>, timeout_secs: u64) {
+    let Some(cache) = AGENT_CACHE.get() else {
+        return;
+    };
+    let key = (proxy_url.map(str::to_owned), timeout_secs);
+    if let Ok(mut guard) = cache.lock() {
+        guard.retain(|(existing, _)| *existing != key);
+    }
+}
+
+fn run_with_stale_retry<T>(
+    proxy_url: Option<&str>,
+    timeout_secs: u64,
+    mut op: impl FnMut(ureq::Agent) -> Result<T, (String, bool)>,
+) -> Result<T, String> {
+    let agent = cached_agent(proxy_url, timeout_secs)?;
+    match op(agent) {
+        Ok(value) => Ok(value),
+        Err((_error, true)) => {
+            evict_cached_agent(proxy_url, timeout_secs);
+            std::thread::sleep(Duration::from_millis(80));
+            let fresh_agent = cached_agent(proxy_url, timeout_secs)?;
+            op(fresh_agent).map_err(|(error, _)| error)
+        }
+        Err((error, false)) => Err(error),
+    }
+}
+
 #[cfg(test)]
 pub(super) fn cached_agent_count() -> usize {
     AGENT_CACHE
@@ -242,20 +288,24 @@ pub(super) fn cached_agent_count() -> usize {
 
 pub(super) fn probe_proxy_url(url: &str, proxy: &ProxyConfig) -> Result<u64, String> {
     proxy.validate_endpoint()?;
-    let started = std::time::Instant::now();
     let proxy_url = proxy.url();
-    let agent = cached_agent(Some(&proxy_url), 8)?;
-    match agent.get(url).header("User-Agent", USER_AGENT).call() {
-        Ok(response) => {
-            let status = response.status().as_u16();
-            if status < 400 {
-                Ok(started.elapsed().as_millis() as u64)
-            } else {
-                Err(format!("代理返回 HTTP {status}"))
+    run_with_stale_retry(Some(&proxy_url), 8, |agent| {
+        let started = std::time::Instant::now();
+        match agent.get(url).header("User-Agent", USER_AGENT).call() {
+            Ok(response) => {
+                let status = response.status().as_u16();
+                if status < 400 {
+                    Ok(started.elapsed().as_millis() as u64)
+                } else {
+                    Err((format!("代理返回 HTTP {status}"), false))
+                }
+            }
+            Err(error) => {
+                let retryable = is_retryable_ureq_error(&error);
+                Err((format!("经代理 {proxy_url} 连接失败：{error}"), retryable))
             }
         }
-        Err(error) => Err(format!("经代理 {proxy_url} 连接失败：{error}")),
-    }
+    })
 }
 
 fn send_with_headers<B>(
@@ -281,30 +331,40 @@ pub(super) fn request(
 ) -> Result<(u16, String), String> {
     proxy.validate()?;
     let proxy_url = proxy.enabled.then(|| proxy.url());
-    let agent = cached_agent(proxy_url.as_deref(), 20)?;
-    let response = match (method, body) {
-        ("POST", Some(body)) => send_with_headers(agent.post(url), headers, |r| r.send(body)),
-        ("POST", None) => send_with_headers(agent.post(url), headers, |r| r.send_empty()),
-        ("PUT", Some(body)) => send_with_headers(agent.put(url), headers, |r| r.send(body)),
-        ("PATCH", Some(body)) => send_with_headers(agent.patch(url), headers, |r| r.send(body)),
-        ("GET", None) => send_with_headers(agent.get(url), headers, |r| r.call()),
-        ("HEAD", None) => send_with_headers(agent.head(url), headers, |r| r.call()),
-        ("DELETE", None) => send_with_headers(agent.delete(url), headers, |r| r.call()),
-        (other, _) => return Err(format!("不支持的 HTTP 方法：{other}")),
-    };
-    match response {
-        Ok(mut response) => {
-            let status = response.status().as_u16();
-            response
-                .body_mut()
-                .read_to_string()
-                .map(|text| (status, text))
-                .map_err(|e| format!("读取响应失败：{e}"))
+    run_with_stale_retry(proxy_url.as_deref(), 20, |agent| {
+        let response = match (method, body) {
+            ("POST", Some(body)) => send_with_headers(agent.post(url), headers, |r| r.send(body)),
+            ("POST", None) => send_with_headers(agent.post(url), headers, |r| r.send_empty()),
+            ("PUT", Some(body)) => send_with_headers(agent.put(url), headers, |r| r.send(body)),
+            ("PATCH", Some(body)) => send_with_headers(agent.patch(url), headers, |r| r.send(body)),
+            ("GET", None) => send_with_headers(agent.get(url), headers, |r| r.call()),
+            ("HEAD", None) => send_with_headers(agent.head(url), headers, |r| r.call()),
+            ("DELETE", None) => send_with_headers(agent.delete(url), headers, |r| r.call()),
+            (other, _) => return Err((format!("不支持的 HTTP 方法：{other}"), false)),
+        };
+        match response {
+            Ok(mut response) => {
+                let status = response.status().as_u16();
+                response
+                    .body_mut()
+                    .read_to_string()
+                    .map(|text| (status, text))
+                    .map_err(|e| {
+                        let retryable = is_retryable_ureq_error(&e);
+                        (format!("读取响应失败：{e}"), retryable)
+                    })
+            }
+            Err(error) if proxy.enabled => {
+                let retryable = is_retryable_ureq_error(&error);
+                Err((
+                    format!("经代理 {proxy} 请求失败：{error}", proxy = proxy.url()),
+                    retryable,
+                ))
+            }
+            Err(error) => {
+                let retryable = is_retryable_ureq_error(&error);
+                Err((format!("直接请求失败：{error}"), retryable))
+            }
         }
-        Err(error) if proxy.enabled => Err(format!(
-            "经代理 {proxy} 请求失败：{error}",
-            proxy = proxy.url()
-        )),
-        Err(error) => Err(format!("直接请求失败：{error}")),
-    }
+    })
 }

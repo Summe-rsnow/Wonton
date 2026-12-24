@@ -260,6 +260,18 @@ impl ProxyConfig {
     }
 }
 
+/// Proxy environment variable names injected for child processes and cleared in direct mode.
+pub(super) const PROXY_ENV_NAMES: [&str; 8] = [
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+    "NO_PROXY",
+    "no_proxy",
+];
+
 /// The variables the app and its child processes inherit. Every value is
 /// written twice: Go reads only the variables, and several Node libraries
 /// read only the lowercase spelling. Empty when the proxy is disabled.
@@ -282,6 +294,18 @@ pub fn env_vars(proxy: &ProxyConfig) -> Vec<(String, String)> {
     .iter()
     .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
     .collect()
+}
+
+/// Applies `proxy` environment variables to `command`, explicitly clearing
+/// inherited proxy variables when direct mode (`!proxy.enabled`) is active.
+pub(super) fn apply_proxy_env(command: &mut std::process::Command, proxy: &ProxyConfig) {
+    if proxy.enabled {
+        command.envs(env_vars(proxy));
+    } else {
+        for name in PROXY_ENV_NAMES {
+            command.env_remove(name);
+        }
+    }
 }
 
 /// The Chromium flags: the browser layer does not read the variables.

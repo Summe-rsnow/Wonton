@@ -1,12 +1,12 @@
 use std::path::Path;
 
-use super::config::{build_gui_args, chromium_args, env_vars};
+use super::config::{PROXY_ENV_NAMES, apply_proxy_env, build_gui_args, chromium_args, env_vars};
 use super::credentials::{
     build_keyring_json, clear_unified_session_flag, normalize_expiry_secs,
     unified_session_flag_path, write_file_credentials_to_dir,
 };
 use super::detect::is_ide_path;
-use super::process::validate_cli_invocation;
+use super::process::{should_terminate_process, validate_cli_invocation};
 use super::*;
 
 #[test]
@@ -258,4 +258,81 @@ fn clears_unified_session_flag_idempotently() {
     assert!(!flag.exists());
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn applies_and_clears_inherited_proxy_env_vars() {
+    let key_matches = |key: &std::ffi::OsStr, target: &str| {
+        if cfg!(windows) {
+            key.to_string_lossy().eq_ignore_ascii_case(target)
+        } else {
+            key.to_string_lossy() == target
+        }
+    };
+    let mut cmd_proxy = std::process::Command::new("dummy");
+    apply_proxy_env(&mut cmd_proxy, &ProxyConfig::default());
+    let enabled_envs: Vec<_> = cmd_proxy.get_envs().collect();
+    for name in PROXY_ENV_NAMES {
+        assert!(
+            enabled_envs
+                .iter()
+                .any(|(k, v)| key_matches(k, name) && v.is_some()),
+            "expected {name} to be set in proxy mode"
+        );
+    }
+
+    let direct = ProxyConfig {
+        enabled: false,
+        ..ProxyConfig::default()
+    };
+    let mut cmd_direct = std::process::Command::new("dummy");
+    apply_proxy_env(&mut cmd_direct, &direct);
+    let direct_envs: Vec<_> = cmd_direct.get_envs().collect();
+    for name in PROXY_ENV_NAMES {
+        assert!(
+            direct_envs
+                .iter()
+                .any(|(k, v)| key_matches(k, name) && v.is_none()),
+            "expected {name} to be explicitly removed in direct mode"
+        );
+    }
+}
+
+#[test]
+fn should_terminate_process_matches_target_and_own_resources_bin_only() {
+    let classic = Path::new(r"C:\Users\u\AppData\Local\Programs\Antigravity\Antigravity.exe");
+    assert!(should_terminate_process(
+        Path::new(r"c:\users\u\appdata\local\programs\antigravity\antigravity.exe"),
+        classic
+    ));
+    assert!(should_terminate_process(
+        Path::new(
+            r"C:\Users\u\AppData\Local\Programs\Antigravity\resources\bin\language_server.exe"
+        ),
+        classic
+    ));
+    assert!(should_terminate_process(
+        Path::new(
+            r"C:\Users\u\AppData\Local\Programs\Antigravity\resources\bin\agy-desktop-rtc.exe"
+        ),
+        classic
+    ));
+    assert!(!should_terminate_process(
+        Path::new(
+            r"C:\Users\u\AppData\Local\Programs\Antigravity IDE\resources\bin\language_server.exe"
+        ),
+        classic
+    ));
+    assert!(!should_terminate_process(
+        Path::new(r"C:\Users\u\AppData\Local\Programs\Antigravity IDE\Antigravity IDE.exe"),
+        classic
+    ));
+    assert!(!should_terminate_process(
+        Path::new(r"C:\Windows\System32\notepad.exe"),
+        classic
+    ));
+    assert!(!should_terminate_process(
+        Path::new(r"C:\resources\bin\language_server.exe"),
+        Path::new(r"C:\Antigravity.exe")
+    ));
 }

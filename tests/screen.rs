@@ -122,6 +122,18 @@ fn saving_the_proxy_says_so() {
 }
 
 #[test]
+fn editing_proxy_port_shows_unsaved_badge_until_saved() {
+    let mut app = start();
+    assert!(!app.screen().shows("未保存"));
+    app.clear("label:端口").unwrap();
+    app.type_text("label:端口", "17890").unwrap();
+    app.wait_for("未保存").unwrap();
+    app.press("role:button[保存]").unwrap();
+    app.wait_for("代理已保存").unwrap();
+    app.wait_for_gone("未保存", GONE).unwrap();
+}
+
+#[test]
 fn exporting_without_accounts_shows_a_notice() {
     let mut app = start();
     assert!(app.screen().matches("role:button[导入]").unwrap());
