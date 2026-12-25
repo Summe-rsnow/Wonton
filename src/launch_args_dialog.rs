@@ -10,8 +10,9 @@ use crate::launch::{
 };
 use crate::store::{self, Tone};
 use crate::ui::{
-    ButtonKind, TextRole, ValueTone, action, action_sm_disabled, modal_dialog, section_header,
-    styled_tab, tab_group, text_color_role, textarea, toggle_switch,
+    ButtonKind, TabItem, TabStripVariant, TextRole, ValueTone, action, action_sm_disabled,
+    modal_dialog, section_header, sliding_tab_strip_styled, text_color_role, textarea,
+    toggle_switch,
 };
 
 /// What the dialog reports: the user asked to close it.
@@ -191,17 +192,17 @@ pub(crate) fn LaunchArgsDialog(cx: Scope<LaunchArgsDialogEvent>) -> impl IntoEle
 }
 
 fn tab_row(current: Signal<TargetTab>) -> impl IntoElement {
-    let item = move |value: TargetTab, label: &'static str| {
-        styled_tab(
-            label,
-            move || current.get() == value,
-            move || current.set(value),
-        )
-    };
-    tab_group("客户端启动目标")
-        .child(item(TargetTab::Classic, "经典版"))
-        .child(item(TargetTab::Ide, "IDE"))
-        .child(item(TargetTab::Cli, "CLI (agy)"))
+    sliding_tab_strip_styled(
+        Some("客户端启动目标"),
+        TabStripVariant::Inset,
+        vec![
+            TabItem::new(TargetTab::Classic, "经典版"),
+            TabItem::new(TargetTab::Ide, "IDE"),
+            TabItem::new(TargetTab::Cli, "CLI (agy)"),
+        ],
+        move || current.get(),
+        move |value| current.set(value),
+    )
 }
 
 fn target_panel(

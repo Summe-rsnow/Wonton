@@ -1,13 +1,12 @@
-//! Wonton-specific surface widgets (`tier_badge`, `tab_group`, `styled_tab`)
+//! Wonton-specific surface widgets (`tier_badge`, `search_field_with_ref`)
 //! built on Bento 2.0 semantic roles and Motion 2.0 presets.
 
-use bento::motion::{MotionToken, PRESS_SCALE, effective_duration_for, effective_scale};
+use bento::motion::{MotionToken, effective_duration_for};
 use bento::ui::{
     BorderRole, IconKind, RadiusTier, SurfaceRole, TextRole, ValueTone, border_color,
-    concentric_radius, focus_ring, icon_action_with_tip, icons, radius_tier, surface_color,
-    text_color_role,
+    icon_action_with_tip, icons, radius_tier, surface_color, text_color_role,
 };
-use nsh_base::{TabsElement, input, tab, tabs, theme};
+use nsh_base::{input, theme};
 use nsh_core::prelude::*;
 
 /// A compact pill naming an account's subscription tier (`ULTRA`, `PRO`, `FREE`)
@@ -43,64 +42,6 @@ pub(crate) fn tier_badge(
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(fg),
         )
-}
-
-/// Segmented tab track (`A05` / `SurfaceRole::Inset`) with sliding `SurfaceRole::Base`
-/// indicator and native `Tabs` roving keyboard semantics (`role:tablist`).
-pub(crate) fn tab_group(accessibility_label: &'static str) -> TabsElement {
-    tabs()
-        .accessibility_label(accessibility_label)
-        .flex_row()
-        .self_start()
-        .gap(px(2.0))
-        .p(px(2.0))
-        .rounded(move || radius_tier(RadiusTier::Md))
-        .border_1()
-        .border_color(move || border_color(BorderRole::Subtle))
-        .bg(move || surface_color(SurfaceRole::Inset))
-        .indicator_style(|s| {
-            s.top(px(2.0))
-                .bottom(px(2.0))
-                .rounded(move || px(concentric_radius(theme().radius.0, 2.0)))
-                .bg(move || surface_color(SurfaceRole::Base))
-        })
-}
-
-/// A themed tab segment inside [`tab_group`] preserving `role:tab`, Motion 2.0 `S`/`P`
-/// feedback, reactive `is_reduced_motion()`, and keyboard `focus_visible` ring.
-pub(crate) fn styled_tab(
-    label: &'static str,
-    selected: impl Fn() -> bool + Copy + 'static,
-    on_press: impl Fn() + 'static,
-) -> impl IntoElement {
-    tab()
-        .selected(selected)
-        .accessibility_label(label)
-        .on_press(move |_: &()| on_press())
-        .focus_visible(focus_ring)
-        .h(px(26.0))
-        .px(px(10.0))
-        .items_center()
-        .justify_center()
-        .rounded(move || px(concentric_radius(theme().radius.0, 2.0)))
-        .hover(move |s| {
-            s.style_when(
-                move || !selected(),
-                |s| s.bg(move || theme().secondary.opacity(0.75)),
-            )
-        })
-        .active(|s| s.scale(move || effective_scale(PRESS_SCALE)))
-        .transition()
-        .ease_in_out()
-        .duration(move || effective_duration_for(MotionToken::Selection))
-        .child(text(label).text_xs().style_with(move |s| {
-            if selected() {
-                s.font_weight(FontWeight::MEDIUM)
-                    .text_color(move || text_color_role(TextRole::Primary))
-            } else {
-                s.text_color(move || text_color_role(TextRole::Secondary))
-            }
-        }))
 }
 
 /// Compact search input (`34pt` height) that binds `input_ref` directly to the underlying

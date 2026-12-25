@@ -8,8 +8,9 @@ use nsh_core::prelude::*;
 
 use crate::store;
 use crate::ui::{
-    ButtonKind, TextRole, ValueTone, action, action_busy, action_disabled, modal_dialog,
-    section_header, styled_tab, tab_group, text_color_role, textarea,
+    ButtonKind, TabItem, TabStripVariant, TextRole, ValueTone, action, action_busy,
+    action_disabled, modal_dialog, section_header, sliding_tab_strip_styled, text_color_role,
+    textarea,
 };
 
 /// What the dialog reports: the user asked to close it.
@@ -71,17 +72,17 @@ pub(crate) fn AddDialog(cx: Scope<AddDialogEvent>) -> impl IntoElement {
 }
 
 fn tab_row(current: Signal<Tab>) -> impl IntoElement {
-    let item = move |value: Tab, label: &'static str| {
-        styled_tab(
-            label,
-            move || current.get() == value,
-            move || current.set(value),
-        )
-    };
-    tab_group("添加账号方式")
-        .child(item(Tab::Oauth, "网页授权"))
-        .child(item(Tab::Token, "手动 Token"))
-        .child(item(Tab::Import, "本机导入"))
+    sliding_tab_strip_styled(
+        Some("添加账号方式"),
+        TabStripVariant::Inset,
+        vec![
+            TabItem::new(Tab::Oauth, "网页授权"),
+            TabItem::new(Tab::Token, "手动 Token"),
+            TabItem::new(Tab::Import, "本机导入"),
+        ],
+        move || current.get(),
+        move |value| current.set(value),
+    )
 }
 
 fn oauth_panel() -> impl IntoElement {

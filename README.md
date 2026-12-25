@@ -6,7 +6,7 @@
 
 **专为 Antigravity 打造的进程级独立代理与多账号额度管理工具**
 
-基于 **Rust + [NSH](https://github.com/longbridge/nsh) `0.11.0` + [Bento](https://github.com/Summe-rsnow/Bento) `v2.2.0`** 构建，纯原生渲染，无 JavaScript 运行时开销。
+基于 **Rust + [NSH](https://github.com/longbridge/nsh) `0.11.0` + [Bento](https://github.com/Summe-rsnow/Bento) `v2.2.2`** 构建，纯原生渲染，无 JavaScript 运行时开销。
 
 <p>
   <a href="https://github.com/Summe-rsnow/Wonton/releases"><img src="https://img.shields.io/github/v/release/Summe-rsnow/Wonton?style=flat-square&label=Release&color=1a73e8" alt="Latest Release" /></a>
