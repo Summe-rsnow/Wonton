@@ -3,7 +3,10 @@
 use nsh_core::time::unix_ms;
 
 use super::persistence::save;
-use super::state::{Account, account_by_id, proxy, set_account_refreshing, update_account};
+use super::state::{
+    Account, account_by_id, is_account_refreshing, proxy, set_account_refreshing,
+    switching_account_id, update_account,
+};
 use crate::google::{self, ModelQuota};
 
 /// An access token is renewed this long before it expires.
@@ -114,9 +117,20 @@ pub(super) fn is_dead_token(error: &str) -> bool {
     error.contains("invalid_grant") || error.contains("HTTP 400") || error.contains("HTTP 401")
 }
 
+/// Refreshes one account only when it is not already refreshing or switching.
+pub(super) async fn refresh_account_if_idle(id: u32) {
+    if is_account_refreshing(id) || switching_account_id() == Some(id) {
+        return;
+    }
+    refresh_account(id).await;
+}
+
 /// Reads one account's quota and writes it; the last step of every add, and
 /// what the refresh commands do.
 pub(super) async fn refresh_account(id: u32) {
+    if switching_account_id() == Some(id) {
+        return;
+    }
     let Some(account) = account_by_id(id) else {
         set_account_refreshing(id, false);
         return;
@@ -125,14 +139,24 @@ pub(super) async fn refresh_account(id: u32) {
     let token = match access_token(&account).await {
         Ok(token) => token,
         Err(error) => {
-            set_error(id, error.clone(), is_dead_token(&error));
+            if switching_account_id() != Some(id) {
+                set_error(id, error.clone(), is_dead_token(&error));
+            }
             set_account_refreshing(id, false);
             return;
         }
     };
     match google::quota(&token, proxy()).await {
-        Ok(snapshot) => set_quota(id, snapshot),
-        Err(error) => set_error(id, error, false),
+        Ok(snapshot) => {
+            if switching_account_id() != Some(id) {
+                set_quota(id, snapshot);
+            }
+        }
+        Err(error) => {
+            if switching_account_id() != Some(id) {
+                set_error(id, error, false);
+            }
+        }
     }
     set_account_refreshing(id, false);
 }

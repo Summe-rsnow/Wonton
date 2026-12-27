@@ -117,11 +117,20 @@ fn collect_fields(data: &[u8], target: u32) -> Result<Vec<Vec<u8>>, String> {
                 let (_, next) = read_varint(data, at)?;
                 at = next;
             }
-            1 => at += 8,
+            1 => {
+                at = at
+                    .checked_add(8)
+                    .filter(|&end| end <= data.len())
+                    .ok_or_else(|| "protobuf 64 位字段越界".to_owned())?;
+            }
             2 => {
                 let (length, next) = read_varint(data, at)?;
                 at = next;
-                let end = at + length as usize;
+                let len =
+                    usize::try_from(length).map_err(|_| "protobuf 字段长度溢出".to_owned())?;
+                let end = at
+                    .checked_add(len)
+                    .ok_or_else(|| "protobuf 字段长度溢出".to_owned())?;
                 if end > data.len() {
                     return Err("protobuf 字段长度越界".to_owned());
                 }
@@ -130,7 +139,12 @@ fn collect_fields(data: &[u8], target: u32) -> Result<Vec<Vec<u8>>, String> {
                 }
                 at = end;
             }
-            5 => at += 4,
+            5 => {
+                at = at
+                    .checked_add(4)
+                    .filter(|&end| end <= data.len())
+                    .ok_or_else(|| "protobuf 32 位字段越界".to_owned())?;
+            }
             wire => return Err(format!("未知的 protobuf wire type {wire}")),
         }
     }
@@ -213,15 +227,20 @@ pub fn inject_credentials(
         return Err(format!("数据库不存在：{}", db_path.display()));
     }
     let backup_path = db_path.with_extension("vscdb.backup");
-    let _ = std::fs::copy(db_path, &backup_path);
+    std::fs::copy(db_path, &backup_path)
+        .map_err(|e| format!("备份数据库失败（{}）：{e}", backup_path.display()))?;
 
-    let connection =
+    let mut connection =
         rusqlite::Connection::open(db_path).map_err(|e| format!("打开数据库失败：{e}"))?;
     connection
         .busy_timeout(std::time::Duration::from_millis(2000))
         .map_err(|e| format!("设置数据库忙等待失败：{e}"))?;
 
-    let existing_b64: Option<String> = match connection.query_row(
+    let tx = connection
+        .transaction()
+        .map_err(|e| format!("开启数据库事务失败：{e}"))?;
+
+    let existing_b64: Option<String> = match tx.query_row(
         "SELECT value FROM ItemTable WHERE key = ?",
         [NEW_KEY],
         |row| row.get(0),
@@ -244,12 +263,11 @@ pub fn inject_credentials(
     topic.extend(encode_unified_topic_entry(NEW_SENTINEL, &oauth_info));
     let topic_b64 = base64::engine::general_purpose::STANDARD.encode(&topic);
 
-    connection
-        .execute(
-            "INSERT OR REPLACE INTO ItemTable (key, value) VALUES (?, ?)",
-            [NEW_KEY, &topic_b64],
-        )
-        .map_err(|e| format!("写入 oauthToken 失败：{e}"))?;
+    tx.execute(
+        "INSERT OR REPLACE INTO ItemTable (key, value) VALUES (?, ?)",
+        [NEW_KEY, &topic_b64],
+    )
+    .map_err(|e| format!("写入 oauthToken 失败：{e}"))?;
 
     let mut status_payload = encode_string_field(3, email);
     status_payload.extend(encode_string_field(7, email));
@@ -257,24 +275,26 @@ pub fn inject_credentials(
         USER_STATUS_SENTINEL,
         &status_payload,
     ));
-    connection
-        .execute(
-            "INSERT OR REPLACE INTO ItemTable (key, value) VALUES (?, ?)",
-            [USER_STATUS_KEY, &status_b64],
-        )
-        .map_err(|e| format!("写入 userStatus 失败：{e}"))?;
+    tx.execute(
+        "INSERT OR REPLACE INTO ItemTable (key, value) VALUES (?, ?)",
+        [USER_STATUS_KEY, &status_b64],
+    )
+    .map_err(|e| format!("写入 userStatus 失败：{e}"))?;
 
-    connection
-        .execute(
-            "INSERT OR REPLACE INTO ItemTable (key, value) VALUES (?, ?)",
-            ["antigravityOnboarding", "true"],
-        )
-        .map_err(|e| format!("写入 onboarding 状态失败：{e}"))?;
+    tx.execute(
+        "INSERT OR REPLACE INTO ItemTable (key, value) VALUES (?, ?)",
+        ["antigravityOnboarding", "true"],
+    )
+    .map_err(|e| format!("写入 onboarding 状态失败：{e}"))?;
 
-    let _ = connection.execute(
+    tx.execute(
         "DELETE FROM ItemTable WHERE key = ?",
         ["jetskiStateSync.agentManagerInitState"],
-    );
+    )
+    .map_err(|e| format!("清理 agentManagerInitState 失败：{e}"))?;
+
+    tx.commit()
+        .map_err(|e| format!("提交数据库事务失败：{e}"))?;
     Ok(())
 }
 
@@ -437,5 +457,19 @@ mod tests {
         let (_, decoded_other) =
             decode_unified_entry(&outer_b64, Some("otherKey")).expect("sibling");
         assert_eq!(decoded_other, b"keep-me");
+    }
+
+    #[test]
+    fn rejects_overflowing_and_truncated_protobuf_fields() {
+        // Wire type 2 with length = u64::MAX (overflows usize addition).
+        let mut overflow = vec![0x0a];
+        overflow.extend_from_slice(&encode_varint(u64::MAX));
+        assert!(collect_fields(&overflow, 1).is_err());
+
+        // Wire type 1 (64-bit) with fewer than 8 bytes remaining.
+        assert!(collect_fields(&[0x09, 1, 2, 3], 1).is_err());
+
+        // Wire type 5 (32-bit) with fewer than 4 bytes remaining.
+        assert!(collect_fields(&[0x0d, 1, 2], 1).is_err());
     }
 }

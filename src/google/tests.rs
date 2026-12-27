@@ -2,7 +2,9 @@ use super::http::{
     MAX_CACHED_AGENTS, PROXY_PROBE_URL, cached_agent, cached_agent_count, is_retryable_io_error,
     probe_proxy_url, request,
 };
-use super::oauth::{TOKEN_URL, USER_AGENT, USERINFO_URL, parse_email, parse_tokens_body};
+use super::oauth::{
+    TOKEN_URL, USER_AGENT, USERINFO_URL, parse_email, parse_tokens_body, sanitize_oauth_error,
+};
 use super::quota_parse::{parse_code_assist, parse_quota, parse_quota_summary};
 use super::quota_summary::{
     aggregate_bucket, build_account_quotas, build_account_quotas_at, pick_min_window,
@@ -813,4 +815,22 @@ mod proxy_request_tests {
         assert_eq!(status, 400, "{body}");
         assert!(body.contains("error"), "{body}");
     }
+}
+
+#[test]
+fn sanitizes_oauth_errors_without_leaking_raw_body() {
+    let json_err = sanitize_oauth_error(
+        400,
+        r#"{"error":"invalid_grant","error_description":"Bad Request","secret":"should-not-leak"}"#,
+    );
+    assert_eq!(json_err, "HTTP 400 (invalid_grant: Bad Request)");
+    assert!(!json_err.contains("should-not-leak"));
+
+    let raw_html =
+        sanitize_oauth_error(502, "<html><body>upstream secret stack trace</body></html>");
+    assert_eq!(raw_html, "HTTP 502");
+    assert!(!raw_html.contains("stack trace"));
+
+    let rate_limit = sanitize_oauth_error(429, r#"{"error":{"status":"RESOURCE_EXHAUSTED"}}"#);
+    assert_eq!(rate_limit, "HTTP 429 (RESOURCE_EXHAUSTED)");
 }

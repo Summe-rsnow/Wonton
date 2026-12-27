@@ -17,7 +17,7 @@ use nsh_core::prelude::*;
 use nsh_core::time::unix_ms;
 use ring::rand::{SecureRandom, SystemRandom};
 
-use super::quota::{access_token, refresh_account, set_token};
+use super::quota::{access_token, refresh_account, refresh_account_if_idle, set_token};
 use super::state::{
     ImportProgress, Tone, account_by_id, account_count, account_ids, busy, clear_notice,
     clear_selection, clear_taskbar_progress, commit_proxy_draft_if_dirty, export_items,
@@ -119,7 +119,7 @@ fn run_concurrent_queue<T, R>(
 
 /// Refreshes selected accounts when any are checked, otherwise refreshes all accounts.
 pub(crate) fn refresh_selected_or_all() {
-    if busy() {
+    if busy() || switching_account_id().is_some() {
         return;
     }
     if account_count() == 0 {
@@ -139,7 +139,7 @@ pub(crate) fn refresh_selected_or_all() {
 
 /// Refreshes every account's quota concurrently (up to 5 workers), reporting one notice at the end.
 pub(crate) fn refresh_all() {
-    if busy() {
+    if busy() || switching_account_id().is_some() {
         return;
     }
     if account_count() == 0 {
@@ -166,6 +166,13 @@ fn update_batch_taskbar_progress(completed: usize, total: usize) {
 }
 
 fn refresh_ids(ids: Vec<u32>, is_selection: bool) {
+    let ids: Vec<u32> = ids
+        .into_iter()
+        .filter(|&id| !is_account_refreshing(id))
+        .collect();
+    if ids.is_empty() {
+        return;
+    }
     let count = ids.len();
     for &id in &ids {
         set_account_refreshing(id, true);
@@ -203,6 +210,10 @@ fn refresh_ids(ids: Vec<u32>, is_selection: bool) {
 /// Adds every refresh token in `text`. Failures are counted, not fatal: one bad
 /// token does not stop the rest.
 pub(crate) fn add_tokens(text: String) {
+    if busy() {
+        set_notice("当前有其他操作正在进行，请稍候", Tone::Info);
+        return;
+    }
     let tokens = google::parse_tokens(&text);
     if tokens.is_empty() {
         set_notice("没有识别到 refresh_token", Tone::Bad);
@@ -223,7 +234,7 @@ pub(crate) fn add_tokens(text: String) {
                     Ok(email) => {
                         let id = insert_account(&email, &token);
                         set_token(id, tokens);
-                        refresh_account(id).await;
+                        refresh_account_if_idle(id).await;
                         added += 1;
                     }
                     Err(error) => failed.push(error),
@@ -263,7 +274,12 @@ fn escape_html(raw: &str) -> String {
 #[derive(Default, Clone, Copy)]
 struct OAuthWaitingState(bool);
 
+#[derive(Default, Clone, Copy)]
+struct TargetLaunchingState(bool);
+
 static OAUTH_CANCEL: AtomicBool = AtomicBool::new(false);
+
+const MAX_OAUTH_REQUEST_LINE_BYTES: usize = 8192;
 
 pub(crate) fn oauth_waiting() -> bool {
     try_global::<OAuthWaitingState>()
@@ -277,6 +293,18 @@ fn set_oauth_waiting(waiting: bool) {
     }
 }
 
+fn is_target_launching() -> bool {
+    try_global::<TargetLaunchingState>()
+        .map(|s| s.get().0)
+        .unwrap_or(false)
+}
+
+fn set_target_launching(launching: bool) {
+    if let Some(sig) = try_global::<TargetLaunchingState>() {
+        sig.set(TargetLaunchingState(launching));
+    }
+}
+
 pub(crate) fn cancel_oauth() {
     OAUTH_CANCEL.store(true, Ordering::Release);
     set_notice("正在取消授权…", Tone::Info);
@@ -285,6 +313,14 @@ pub(crate) fn cancel_oauth() {
 /// Opens the browser, waits for Google's redirect on a loopback port, and
 /// adds the account it belongs to.
 pub(crate) fn add_account_by_oauth() {
+    if oauth_waiting() {
+        set_notice("已有浏览器授权正在进行中", Tone::Info);
+        return;
+    }
+    if busy() {
+        set_notice("当前有其他操作正在进行，请稍候", Tone::Info);
+        return;
+    }
     let Some(proxy) = resolve_proxy_or_notify() else {
         return;
     };
@@ -299,7 +335,7 @@ pub(crate) fn add_account_by_oauth() {
             Ok((email, id)) => {
                 set_busy(false);
                 set_notice(format!("已添加 {email}"), Tone::Ok);
-                refresh_account(id).await;
+                refresh_account_if_idle(id).await;
             }
             Err(error) => {
                 set_busy(false);
@@ -317,7 +353,9 @@ async fn login(proxy: launch::ProxyConfig) -> Result<(String, u32), String> {
     let redirect_uri = format!("http://127.0.0.1:{port}/oauth-callback");
     let state = generate_oauth_state()?;
     let url = google::auth_url(&redirect_uri, &state);
-    let _ = open_url(url).await;
+    if !open_url(url).await {
+        return Err("无法打开浏览器，请检查系统默认浏览器设置".to_owned());
+    }
 
     let expected = state.clone();
     let code = blocking(move || wait_for_code(listener, &expected))
@@ -334,57 +372,201 @@ async fn login(proxy: launch::ProxyConfig) -> Result<(String, u32), String> {
     Ok((email, id))
 }
 
-/// Serves the one callback request and returns its `code`. Runs on a
-/// blocking thread, so the wait does not stall the UI.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum OAuthCallbackAction {
+    Continue {
+        status: &'static str,
+        msg: &'static str,
+    },
+    Code(String),
+    Error(String),
+}
+
+#[cfg(test)]
+pub(super) fn read_http_request_line(stream: &mut impl Read) -> Option<String> {
+    let mut buf = Vec::with_capacity(512);
+    let mut chunk = [0_u8; 512];
+    loop {
+        if let Some(pos) = buf.windows(2).position(|w| w == b"\r\n") {
+            return Some(String::from_utf8_lossy(&buf[..pos]).into_owned());
+        }
+        if buf.len() >= MAX_OAUTH_REQUEST_LINE_BYTES {
+            return None;
+        }
+        match stream.read(&mut chunk) {
+            Ok(0) => {
+                if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+                    return Some(
+                        String::from_utf8_lossy(&buf[..pos])
+                            .trim_end_matches('\r')
+                            .to_owned(),
+                    );
+                }
+                return None;
+            }
+            Ok(n) => {
+                let take = n.min(MAX_OAUTH_REQUEST_LINE_BYTES - buf.len());
+                buf.extend_from_slice(&chunk[..take]);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        }
+    }
+}
+
+pub(super) fn evaluate_oauth_callback_line(
+    line: &str,
+    expected_state: &str,
+) -> OAuthCallbackAction {
+    let Some(callback) = google::callback_query(line) else {
+        return OAuthCallbackAction::Continue {
+            status: "200 OK",
+            msg: "已忽略这次请求。",
+        };
+    };
+    let cb_state = match &callback {
+        OAuthCallback::Code { state, .. } | OAuthCallback::Error { state, .. } => state.as_deref(),
+    };
+    if cb_state != Some(expected_state) {
+        return OAuthCallbackAction::Continue {
+            status: "400 Bad Request",
+            msg: "state 不匹配，已拒绝。",
+        };
+    }
+    match callback {
+        OAuthCallback::Code { code, .. } => OAuthCallbackAction::Code(code),
+        OAuthCallback::Error { error, .. } => {
+            OAuthCallbackAction::Error(format!("授权被拒绝：{error}"))
+        }
+    }
+}
+
+const OAUTH_TOTAL_TIMEOUT: Duration = Duration::from_secs(300);
+const OAUTH_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+const OAUTH_READ_POLL_STEP: Duration = Duration::from_millis(200);
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum OAuthReadStatus {
+    Line(String),
+    InvalidOrTimedOut,
+    Cancelled,
+    OAuthTimedOut,
+}
+
+pub(super) fn read_http_request_line_bounded(
+    stream: &mut std::net::TcpStream,
+    req_deadline: std::time::Instant,
+    oauth_deadline: std::time::Instant,
+    cancel_flag: &AtomicBool,
+) -> OAuthReadStatus {
+    let mut buf = Vec::with_capacity(512);
+    let mut chunk = [0_u8; 512];
+    loop {
+        if let Some(pos) = buf.windows(2).position(|w| w == b"\r\n") {
+            return OAuthReadStatus::Line(String::from_utf8_lossy(&buf[..pos]).into_owned());
+        }
+        if buf.len() >= MAX_OAUTH_REQUEST_LINE_BYTES {
+            return OAuthReadStatus::InvalidOrTimedOut;
+        }
+        if cancel_flag.load(Ordering::Acquire) {
+            return OAuthReadStatus::Cancelled;
+        }
+        let now = std::time::Instant::now();
+        if now >= oauth_deadline {
+            return OAuthReadStatus::OAuthTimedOut;
+        }
+        let effective_deadline = req_deadline.min(oauth_deadline);
+        if now >= effective_deadline {
+            return OAuthReadStatus::InvalidOrTimedOut;
+        }
+        let step = (effective_deadline - now).min(OAUTH_READ_POLL_STEP);
+        let _ = stream.set_read_timeout(Some(step));
+
+        match stream.read(&mut chunk) {
+            Ok(0) => {
+                if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+                    return OAuthReadStatus::Line(
+                        String::from_utf8_lossy(&buf[..pos])
+                            .trim_end_matches('\r')
+                            .to_owned(),
+                    );
+                }
+                return OAuthReadStatus::InvalidOrTimedOut;
+            }
+            Ok(n) => {
+                let take = n.min(MAX_OAUTH_REQUEST_LINE_BYTES - buf.len());
+                buf.extend_from_slice(&chunk[..take]);
+            }
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::Interrupted
+                        | std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                continue;
+            }
+            Err(_) => return OAuthReadStatus::InvalidOrTimedOut,
+        }
+    }
+}
+
+/// Serves the callback request and returns its `code`. Runs on a blocking
+/// thread, so the wait does not stall the UI.
 fn wait_for_code(listener: TcpListener, expected_state: &str) -> Result<String, String> {
     listener
         .set_nonblocking(true)
         .map_err(|e| format!("无法设置监听超时：{e}"))?;
-    let started = std::time::Instant::now();
+    let oauth_deadline = std::time::Instant::now() + OAUTH_TOTAL_TIMEOUT;
     loop {
         if OAUTH_CANCEL.load(Ordering::Acquire) {
             return Err("已取消授权".to_owned());
         }
-        if started.elapsed() > Duration::from_secs(300) {
+        if std::time::Instant::now() >= oauth_deadline {
             return Err("等待授权超时".to_owned());
         }
         match listener.accept() {
             Ok((mut stream, _)) => {
-                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-                let mut buffer = [0_u8; 4096];
-                let read = stream.read(&mut buffer).unwrap_or(0);
-                let request = String::from_utf8_lossy(&buffer[..read]).to_string();
-                let line = request.lines().next().unwrap_or("").to_owned();
-                let page = |message: &str| {
+                let _ = stream.set_nonblocking(false);
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+                let req_deadline =
+                    (std::time::Instant::now() + OAUTH_REQUEST_TIMEOUT).min(oauth_deadline);
+                let page = |status: &str, message: &str| {
                     let safe = escape_html(message);
                     format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\
+                        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\n\
                          Connection: close\r\n\r\n<!doctype html><meta charset=\"utf-8\">\
                          <body style=\"font-family:system-ui;padding:40px\"><p>{safe}</p>\
                          <p>可以关闭此页面。</p></body>"
                     )
                 };
-                let Some(callback) = google::callback_query(&line) else {
-                    let _ = stream.write_all(page("已忽略这次请求。").as_bytes());
-                    continue;
-                };
-                let cb_state = match &callback {
-                    OAuthCallback::Code { state, .. } | OAuthCallback::Error { state, .. } => {
-                        state.as_deref()
+                let line = match read_http_request_line_bounded(
+                    &mut stream,
+                    req_deadline,
+                    oauth_deadline,
+                    &OAUTH_CANCEL,
+                ) {
+                    OAuthReadStatus::Line(line) => line,
+                    OAuthReadStatus::Cancelled => return Err("已取消授权".to_owned()),
+                    OAuthReadStatus::OAuthTimedOut => return Err("等待授权超时".to_owned()),
+                    OAuthReadStatus::InvalidOrTimedOut => {
+                        let _ = stream
+                            .write_all(page("400 Bad Request", "无效的回调请求。").as_bytes());
+                        continue;
                     }
                 };
-                if cb_state != Some(expected_state) {
-                    let _ = stream.write_all(page("state 不匹配，已拒绝。").as_bytes());
-                    return Err("state 不匹配".to_owned());
-                }
-                match callback {
-                    OAuthCallback::Code { code, .. } => {
-                        let _ = stream.write_all(page("授权成功。").as_bytes());
+                match evaluate_oauth_callback_line(&line, expected_state) {
+                    OAuthCallbackAction::Continue { status, msg } => {
+                        let _ = stream.write_all(page(status, msg).as_bytes());
+                        continue;
+                    }
+                    OAuthCallbackAction::Code(code) => {
+                        let _ = stream.write_all(page("200 OK", "授权成功。").as_bytes());
                         return Ok(code);
                     }
-                    OAuthCallback::Error { error, .. } => {
-                        let msg = format!("授权被拒绝：{error}");
-                        let _ = stream.write_all(page(&msg).as_bytes());
+                    OAuthCallbackAction::Error(msg) => {
+                        let _ = stream.write_all(page("200 OK", &msg).as_bytes());
                         return Err(msg);
                     }
                 }
@@ -400,6 +582,10 @@ fn wait_for_code(listener: TcpListener, expected_state: &str) -> Result<String, 
 /// Imports the account already signed in on this machine, from the app's
 /// own database.
 pub(crate) fn import_local() {
+    if busy() {
+        set_notice("当前有其他操作正在进行，请稍候", Tone::Info);
+        return;
+    }
     let Some(proxy) = resolve_proxy_or_notify() else {
         return;
     };
@@ -425,7 +611,7 @@ pub(crate) fn import_local() {
                     set_token(id, tokens);
                     set_busy(false);
                     set_notice(format!("已导入 {email}"), Tone::Ok);
-                    refresh_account(id).await;
+                    refresh_account_if_idle(id).await;
                 }
                 Err(error) => {
                     set_busy(false);
@@ -463,6 +649,9 @@ pub(crate) fn test_proxy_action(config: launch::ProxyConfig) {
 /// Starts the specified Antigravity client behind the saved proxy (or directly if disabled)
 /// with its configured custom launch arguments, without switching credentials.
 pub(crate) fn launch_target_app(target: launch::LaunchTarget) {
+    if is_target_launching() || switching_account_id().is_some() {
+        return;
+    }
     clear_notice();
     let Some(proxy_cfg) = resolve_proxy_or_notify() else {
         return;
@@ -472,6 +661,7 @@ pub(crate) fn launch_target_app(target: launch::LaunchTarget) {
         set_notice(error, Tone::Bad);
         return;
     }
+    set_target_launching(true);
     spawn(async move {
         let proxy_for_blocking = proxy_cfg.clone();
         let result =
@@ -479,6 +669,7 @@ pub(crate) fn launch_target_app(target: launch::LaunchTarget) {
                 .await
                 .map_err(|e| e.to_string())
                 .and_then(|res| res);
+        set_target_launching(false);
         match result {
             Ok(pid) if proxy_cfg.enabled => set_notice(
                 format!(
@@ -499,7 +690,11 @@ pub(crate) fn launch_target_app(target: launch::LaunchTarget) {
 
 /// Refreshes credentials if needed, injects them for `target`, and launches it behind the proxy.
 pub(crate) fn launch_account_target(id: u32, target: launch::LaunchTarget) {
-    if switching_account_id().is_some() {
+    if switching_account_id().is_some() || is_target_launching() {
+        return;
+    }
+    if is_account_refreshing(id) {
+        set_notice("该账号正在刷新额度，请稍后再切换", Tone::Info);
         return;
     }
     let Some(account) = account_by_id(id) else {
@@ -514,6 +709,7 @@ pub(crate) fn launch_account_target(id: u32, target: launch::LaunchTarget) {
         return;
     }
     set_switching_account_id(Some(id));
+    set_account_refreshing(id, true);
     set_notice(
         format!("正在切换 {} 至 {}…", account.email, target.label()),
         Tone::Info,
@@ -522,6 +718,7 @@ pub(crate) fn launch_account_target(id: u32, target: launch::LaunchTarget) {
         let access = match access_token(&account).await {
             Ok(token) => token,
             Err(error) => {
+                set_account_refreshing(id, false);
                 set_switching_account_id(None);
                 set_notice(format!("凭据续期失败：{error}"), Tone::Bad);
                 return;
@@ -547,6 +744,7 @@ pub(crate) fn launch_account_target(id: u32, target: launch::LaunchTarget) {
         .await
         .map_err(|e| e.to_string())
         .and_then(|res| res);
+        set_account_refreshing(id, false);
         set_switching_account_id(None);
         match result {
             Ok(launch::LaunchOutcome::Started { pid }) => {
@@ -583,7 +781,7 @@ pub(crate) fn launch_account_target(id: u32, target: launch::LaunchTarget) {
 
 /// Refreshes one account now, from its own row.
 pub(crate) fn refresh_account_now(id: u32) {
-    if is_account_refreshing(id) {
+    if is_account_refreshing(id) || switching_account_id() == Some(id) {
         return;
     }
     if resolve_proxy_or_notify().is_none() {
@@ -785,6 +983,6 @@ async fn import_one_entry(
     let email = google::email(&tokens.access_token, proxy_cfg).await?;
     let id = insert_account(&email, &entry.refresh_token);
     set_token(id, tokens);
-    refresh_account(id).await;
+    refresh_account_if_idle(id).await;
     Ok(email)
 }

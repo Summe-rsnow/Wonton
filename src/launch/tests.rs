@@ -6,7 +6,10 @@ use super::credentials::{
     unified_session_flag_path, write_file_credentials_to_dir,
 };
 use super::detect::is_ide_path;
-use super::process::{should_terminate_process, validate_cli_invocation};
+use super::process::{
+    restore_gemini_credential_files, restore_vscdb_backup, should_terminate_process,
+    snapshot_gemini_credential_files_in_dir, validate_cli_invocation,
+};
 use super::*;
 
 #[test]
@@ -335,4 +338,74 @@ fn should_terminate_process_matches_target_and_own_resources_bin_only() {
         Path::new(r"C:\resources\bin\language_server.exe"),
         Path::new(r"C:\Antigravity.exe")
     ));
+}
+
+#[test]
+fn snapshot_and_restore_gemini_credentials_preserves_files_and_rejects_read_errors() {
+    let dir = std::env::temp_dir().join(format!("wonton_snap_creds_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let cli_dir = dir.join("antigravity-cli");
+    std::fs::create_dir_all(&cli_dir).unwrap();
+
+    let jetski = dir.join("jetski-standalone-oauth-token");
+    let unified = dir.join("antigravity-unified-session");
+    let cli_token = cli_dir.join("antigravity-oauth-token");
+    let oauth_creds = dir.join("oauth_creds.json");
+
+    std::fs::write(&jetski, b"old-jetski").unwrap();
+    std::fs::write(&unified, b"old-unified").unwrap();
+    std::fs::write(&cli_token, b"old-cli").unwrap();
+    // Leave oauth_creds.json and google_accounts.json absent (NotFound -> None).
+
+    let backups = snapshot_gemini_credential_files_in_dir(&dir, true).expect("snapshot");
+    assert_eq!(backups.len(), 5);
+
+    // Mutate existing files, delete unified session flag, and create a new file.
+    std::fs::write(&jetski, b"new-jetski").unwrap();
+    std::fs::remove_file(&unified).unwrap();
+    std::fs::write(&cli_token, b"new-cli").unwrap();
+    std::fs::write(&oauth_creds, b"created-oauth").unwrap();
+
+    restore_gemini_credential_files(&backups);
+    assert_eq!(std::fs::read(&jetski).unwrap(), b"old-jetski");
+    assert_eq!(std::fs::read(&unified).unwrap(), b"old-unified");
+    assert_eq!(std::fs::read(&cli_token).unwrap(), b"old-cli");
+    assert!(
+        !oauth_creds.exists(),
+        "files absent at snapshot time must be removed on rollback"
+    );
+
+    // Non-NotFound read error (e.g. a directory at oauth_creds.json) must return Err
+    // rather than mapping to None and deleting it on rollback.
+    std::fs::create_dir_all(&oauth_creds).unwrap();
+    let err = snapshot_gemini_credential_files_in_dir(&dir, false)
+        .expect_err("non-NotFound read error must fail snapshot");
+    assert!(err.contains("oauth_creds.json"), "unexpected err: {err}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn restore_vscdb_backup_restores_db_and_removes_stale_wal_and_shm_sidecars() {
+    let dir = std::env::temp_dir().join(format!("wonton_vscdb_rollback_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let db_path = dir.join("state.vscdb");
+    let backup_path = dir.join("state.vscdb.backup");
+    let wal_path = dir.join("state.vscdb-wal");
+    let shm_path = dir.join("state.vscdb-shm");
+
+    std::fs::write(&backup_path, b"original-db-bytes").unwrap();
+    std::fs::write(&db_path, b"modified-db-bytes").unwrap();
+    std::fs::write(&wal_path, b"stale-wal").unwrap();
+    std::fs::write(&shm_path, b"stale-shm").unwrap();
+
+    restore_vscdb_backup(&db_path);
+
+    assert_eq!(std::fs::read(&db_path).unwrap(), b"original-db-bytes");
+    assert!(!wal_path.exists(), "stale -wal sidecar must be removed");
+    assert!(!shm_path.exists(), "stale -shm sidecar must be removed");
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

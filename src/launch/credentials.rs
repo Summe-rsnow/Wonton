@@ -179,7 +179,21 @@ pub(super) fn write_file_credentials_to_dir(
 }
 
 #[cfg(windows)]
+pub(super) struct KeyringEntrySnapshot {
+    target: &'static str,
+    user_name: String,
+    secret: Vec<u8>,
+}
+
+#[cfg(windows)]
+pub(super) struct WindowsKeyringSnapshot {
+    legacy: Option<KeyringEntrySnapshot>,
+    unified: Option<KeyringEntrySnapshot>,
+}
+
+#[cfg(windows)]
 mod win_cred {
+    use super::KeyringEntrySnapshot;
     use std::os::windows::ffi::OsStrExt;
     use std::ptr;
 
@@ -213,6 +227,13 @@ mod win_cred {
 
     #[link(name = "advapi32")]
     unsafe extern "system" {
+        fn CredReadW(
+            target_name: *const u16,
+            type_: u32,
+            flags: u32,
+            credential: *mut *mut CREDENTIALW,
+        ) -> i32;
+        fn CredFree(buffer: *mut std::ffi::c_void);
         fn CredWriteW(credential: *const CREDENTIALW, flags: u32) -> i32;
         fn CredDeleteW(target_name: *const u16, type_: u32, flags: u32) -> i32;
     }
@@ -222,6 +243,46 @@ mod win_cred {
             .encode_wide()
             .chain(std::iter::once(0))
             .collect()
+    }
+
+    unsafe fn decode_wide_ptr(ptr: *const u16) -> String {
+        if ptr.is_null() {
+            return String::new();
+        }
+        let mut len = 0usize;
+        while unsafe { *ptr.add(len) } != 0 {
+            len += 1;
+        }
+        let slice = unsafe { std::slice::from_raw_parts(ptr, len) };
+        String::from_utf16_lossy(slice)
+    }
+
+    pub(super) fn read(target: &'static str) -> Result<Option<KeyringEntrySnapshot>, String> {
+        let target_wide = encode_wide(target);
+        let mut cred_ptr: *mut CREDENTIALW = ptr::null_mut();
+        unsafe {
+            if CredReadW(target_wide.as_ptr(), CRED_TYPE_GENERIC, 0, &mut cred_ptr) == 0 {
+                let err = std::io::Error::last_os_error();
+                if err.raw_os_error() == Some(ERROR_NOT_FOUND) {
+                    return Ok(None);
+                }
+                return Err(format!("读取系统凭据管理器（{target}）失败：{err}"));
+            }
+            let cred = &*cred_ptr;
+            let user_name = decode_wide_ptr(cred.user_name);
+            let secret = if cred.credential_blob.is_null() || cred.credential_blob_size == 0 {
+                Vec::new()
+            } else {
+                std::slice::from_raw_parts(cred.credential_blob, cred.credential_blob_size as usize)
+                    .to_vec()
+            };
+            CredFree(cred_ptr.cast());
+            Ok(Some(KeyringEntrySnapshot {
+                target,
+                user_name,
+                secret,
+            }))
+        }
     }
 
     pub(super) fn delete(target: &str) {
@@ -266,6 +327,34 @@ mod win_cred {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn snapshot_windows_keyring() -> Result<WindowsKeyringSnapshot, String> {
+    Ok(WindowsKeyringSnapshot {
+        legacy: win_cred::read(LEGACY_KEYRING_TARGET)?,
+        unified: win_cred::read(UNIFIED_KEYRING_TARGET)?,
+    })
+}
+
+#[cfg(windows)]
+pub(super) fn restore_windows_keyring(snapshot: &WindowsKeyringSnapshot) {
+    match &snapshot.legacy {
+        Some(entry) => {
+            if let Err(err) = win_cred::write(entry.target, &entry.user_name, &entry.secret) {
+                log::warn!("回滚系统凭据管理器（{}）失败：{err}", entry.target);
+            }
+        }
+        None => win_cred::delete(LEGACY_KEYRING_TARGET),
+    }
+    match &snapshot.unified {
+        Some(entry) => {
+            if let Err(err) = win_cred::write(entry.target, &entry.user_name, &entry.secret) {
+                log::warn!("回滚系统凭据管理器（{}）失败：{err}", entry.target);
+            }
+        }
+        None => win_cred::delete(UNIFIED_KEYRING_TARGET),
     }
 }
 

@@ -239,6 +239,43 @@ pub fn parse_email(body: &str) -> Result<String, String> {
         .ok_or_else(|| "响应里没有 email".to_owned())
 }
 
+/// Extracts a safe, bounded OAuth error summary without leaking raw response bodies.
+pub(super) fn sanitize_oauth_error(status: u16, body: &str) -> String {
+    let truncate_safe = |raw: &str, max_chars: usize| -> String {
+        let cleaned: String = raw
+            .chars()
+            .filter(|c| !c.is_control() || *c == ' ')
+            .take(max_chars)
+            .collect();
+        cleaned.trim().to_owned()
+    };
+
+    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(body) {
+        let err_code = map
+            .get("error")
+            .and_then(|v| {
+                v.as_str()
+                    .map(str::to_owned)
+                    .or_else(|| v.get("status").and_then(Value::as_str).map(str::to_owned))
+            })
+            .map(|s| truncate_safe(&s, 64))
+            .filter(|s| !s.is_empty());
+        let err_desc = map
+            .get("error_description")
+            .and_then(Value::as_str)
+            .map(|s| truncate_safe(s, 120))
+            .filter(|s| !s.is_empty());
+        return match (err_code, err_desc) {
+            (Some(code), Some(desc)) => format!("HTTP {status} ({code}: {desc})"),
+            (Some(code), None) => format!("HTTP {status} ({code})"),
+            (None, Some(desc)) => format!("HTTP {status} ({desc})"),
+            (None, None) => format!("HTTP {status}"),
+        };
+    }
+
+    format!("HTTP {status}")
+}
+
 /// Exchanges an authorization code for tokens.
 pub async fn exchange_code(
     code: &str,
@@ -265,7 +302,10 @@ pub async fn exchange_code(
     )
     .await?;
     if !(200..300).contains(&status) {
-        return Err(format!("换取令牌失败：HTTP {status} {text}"));
+        return Err(format!(
+            "换取令牌失败：{}",
+            sanitize_oauth_error(status, &text)
+        ));
     }
     let tokens = parse_tokens_body(&text)?;
     if tokens.refresh_token.is_none() {
@@ -295,7 +335,7 @@ pub async fn refresh(refresh_token: &str, proxy: ProxyConfig) -> Result<Tokens, 
     )
     .await?;
     if !(200..300).contains(&status) {
-        return Err(format!("续期失败：HTTP {status} {text}"));
+        return Err(format!("续期失败：{}", sanitize_oauth_error(status, &text)));
     }
     parse_tokens_body(&text)
 }

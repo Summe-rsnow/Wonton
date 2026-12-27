@@ -561,3 +561,147 @@ fn proxy_draft_tracks_dirty_commits_valid_and_preserves_saved_on_invalid() {
     core.mount_root(&Root::of::<ProxyDraftDriver>());
     let _ = core.commit();
 }
+
+#[test]
+fn oauth_callback_rejects_mismatched_state_with_400_and_keeps_waiting() {
+    use super::actions::{OAuthCallbackAction, evaluate_oauth_callback_line};
+
+    assert_eq!(
+        evaluate_oauth_callback_line(
+            "GET /oauth-callback?code=evil&state=wrong HTTP/1.1",
+            "expected-state"
+        ),
+        OAuthCallbackAction::Continue {
+            status: "400 Bad Request",
+            msg: "state 不匹配，已拒绝。",
+        }
+    );
+    assert_eq!(
+        evaluate_oauth_callback_line(
+            "GET /oauth-callback?code=missing-state HTTP/1.1",
+            "expected-state"
+        ),
+        OAuthCallbackAction::Continue {
+            status: "400 Bad Request",
+            msg: "state 不匹配，已拒绝。",
+        }
+    );
+    assert_eq!(
+        evaluate_oauth_callback_line("GET /favicon.ico HTTP/1.1", "expected-state"),
+        OAuthCallbackAction::Continue {
+            status: "200 OK",
+            msg: "已忽略这次请求。",
+        }
+    );
+    assert_eq!(
+        evaluate_oauth_callback_line(
+            "GET /oauth-callback?code=real-code&state=expected-state HTTP/1.1",
+            "expected-state"
+        ),
+        OAuthCallbackAction::Code("real-code".to_owned())
+    );
+}
+
+#[test]
+fn oauth_request_line_reader_handles_fragmented_and_oversized_reads() {
+    use super::actions::read_http_request_line;
+    use std::io::{self, Read};
+
+    struct ChunkedReader<'a> {
+        data: &'a [u8],
+        pos: usize,
+        chunk: usize,
+    }
+    impl Read for ChunkedReader<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.pos >= self.data.len() {
+                return Ok(0);
+            }
+            let n = self.chunk.min(buf.len()).min(self.data.len() - self.pos);
+            buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
+            self.pos += n;
+            Ok(n)
+        }
+    }
+
+    let raw = b"GET /oauth-callback?code=4%2Fabc&state=s1 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+    let mut reader = ChunkedReader {
+        data: raw,
+        pos: 0,
+        chunk: 3,
+    };
+    assert_eq!(
+        read_http_request_line(&mut reader).as_deref(),
+        Some("GET /oauth-callback?code=4%2Fabc&state=s1 HTTP/1.1")
+    );
+
+    let oversized = vec![b'A'; 9000];
+    let mut big_reader = ChunkedReader {
+        data: &oversized,
+        pos: 0,
+        chunk: 512,
+    };
+    assert_eq!(read_http_request_line(&mut big_reader), None);
+}
+
+#[test]
+fn oauth_bounded_reader_enforces_total_request_deadline_and_cancel() {
+    use super::actions::{OAuthReadStatus, read_http_request_line_bounded};
+    use std::io::Write;
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    // Trickling client sending 1 byte every 30ms must still time out at the overall request deadline.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let trickler = std::thread::spawn(move || {
+        let mut client = TcpStream::connect(addr).unwrap();
+        for _ in 0..20 {
+            if client.write_all(b"A").is_err() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        }
+    });
+    let (mut server, _) = listener.accept().unwrap();
+    let cancel = AtomicBool::new(false);
+    let now = Instant::now();
+    let res = read_http_request_line_bounded(
+        &mut server,
+        now + Duration::from_millis(120),
+        now + Duration::from_secs(10),
+        &cancel,
+    );
+    assert_eq!(res, OAuthReadStatus::InvalidOrTimedOut);
+    assert!(
+        now.elapsed() < Duration::from_secs(2),
+        "trickling client must not extend total request deadline"
+    );
+    drop(server);
+    let _ = trickler.join();
+
+    // Cancel flag interrupts a stalled client promptly.
+    let listener2 = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr2 = listener2.local_addr().unwrap();
+    let cancel2 = Arc::new(AtomicBool::new(false));
+    let cancel2_bg = Arc::clone(&cancel2);
+    let staller = std::thread::spawn(move || {
+        let _client = TcpStream::connect(addr2).unwrap();
+        std::thread::sleep(Duration::from_millis(80));
+        cancel2_bg.store(true, Ordering::Release);
+        std::thread::sleep(Duration::from_millis(400));
+    });
+    let (mut server2, _) = listener2.accept().unwrap();
+    let now2 = Instant::now();
+    let res2 = read_http_request_line_bounded(
+        &mut server2,
+        now2 + Duration::from_secs(5),
+        now2 + Duration::from_secs(10),
+        &cancel2,
+    );
+    assert_eq!(res2, OAuthReadStatus::Cancelled);
+    drop(server2);
+    let _ = staller.join();
+}

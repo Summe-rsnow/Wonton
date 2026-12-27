@@ -9,7 +9,9 @@ use super::config::{
 };
 use super::credentials::write_file_credentials;
 #[cfg(windows)]
-use super::credentials::write_windows_keyring;
+use super::credentials::{
+    restore_windows_keyring, snapshot_windows_keyring, write_windows_keyring,
+};
 use super::detect::{detect_target_for, home_dir};
 use super::{LaunchArgsConfig, LaunchOutcome, LaunchTarget, ProxyConfig, SwitchCredentials};
 
@@ -70,17 +72,16 @@ pub fn switch_and_launch(
             #[cfg(windows)]
             close_processes_matching_exe(&exe);
 
+            let file_backups = snapshot_gemini_credential_files(false)?;
             #[cfg(windows)]
-            {
-                write_windows_keyring(creds)?;
-                if let Err(err) = write_file_credentials(creds, false) {
-                    log::warn!("写入 .gemini 凭据文件失败（已写入系统凭据）：{err}");
-                }
-            }
-            #[cfg(not(windows))]
-            write_file_credentials(creds, false)?;
+            let keyring_backup = snapshot_windows_keyring()?;
 
-            if let Some(db_path) =
+            if let Err(err) = write_file_credentials(creds, false) {
+                restore_gemini_credential_files(&file_backups);
+                return Err(err);
+            }
+
+            let injected_db = if let Some(db_path) =
                 crate::localdb::find_db_for(target == LaunchTarget::Ide, Some(&exe))
             {
                 let expiry_secs = creds.expires_at_ms / 1000;
@@ -91,22 +92,153 @@ pub fn switch_and_launch(
                     &creds.refresh_token,
                     expiry_secs,
                 ) {
-                    log::warn!("注入本地数据库失败（已回退至系统凭据）：{err}");
+                    restore_gemini_credential_files(&file_backups);
+                    return Err(err);
+                }
+                Some(db_path)
+            } else {
+                None
+            };
+
+            #[cfg(windows)]
+            if let Err(err) = write_windows_keyring(creds) {
+                restore_windows_keyring(&keyring_backup);
+                if let Some(ref db_path) = injected_db {
+                    restore_vscdb_backup(db_path);
+                }
+                restore_gemini_credential_files(&file_backups);
+                return Err(err);
+            }
+
+            match spawn_gui(&exe, proxy, &extra_args) {
+                Ok(pid) => Ok(LaunchOutcome::Started { pid }),
+                Err(err) => {
+                    #[cfg(windows)]
+                    restore_windows_keyring(&keyring_backup);
+                    if let Some(ref db_path) = injected_db {
+                        restore_vscdb_backup(db_path);
+                    }
+                    restore_gemini_credential_files(&file_backups);
+                    Err(err)
                 }
             }
-            let pid = spawn_gui(&exe, proxy, &extra_args)?;
-            Ok(LaunchOutcome::Started { pid })
         }
         LaunchTarget::Cli => {
+            let file_backups = snapshot_gemini_credential_files(true)?;
             #[cfg(windows)]
-            write_windows_keyring(creds)?;
-            write_file_credentials(creds, true)?;
+            let keyring_backup = snapshot_windows_keyring()?;
+
+            if let Err(err) = write_file_credentials(creds, true) {
+                restore_gemini_credential_files(&file_backups);
+                return Err(err);
+            }
+
+            #[cfg(windows)]
+            if let Err(err) = write_windows_keyring(creds) {
+                restore_windows_keyring(&keyring_backup);
+                restore_gemini_credential_files(&file_backups);
+                return Err(err);
+            }
+
             if let Some(cli) = detect_target_for(LaunchTarget::Cli) {
-                let pid = spawn_cli_console(&cli, proxy, &extra_args)?;
-                Ok(LaunchOutcome::Started { pid })
+                match spawn_cli_console(&cli, proxy, &extra_args) {
+                    Ok(pid) => Ok(LaunchOutcome::Started { pid }),
+                    Err(err) => {
+                        #[cfg(windows)]
+                        restore_windows_keyring(&keyring_backup);
+                        restore_gemini_credential_files(&file_backups);
+                        Err(err)
+                    }
+                }
             } else {
                 Ok(LaunchOutcome::CredentialsOnly)
             }
+        }
+    }
+}
+
+type CredentialFileBackup = (PathBuf, Option<Vec<u8>>);
+
+fn snapshot_gemini_credential_files(
+    include_cli: bool,
+) -> Result<Vec<CredentialFileBackup>, String> {
+    let home = home_dir().ok_or_else(|| "无法定位用户主目录".to_owned())?;
+    snapshot_gemini_credential_files_in_dir(&home.join(".gemini"), include_cli)
+}
+
+pub(super) fn snapshot_gemini_credential_files_in_dir(
+    gemini_dir: &Path,
+    include_cli: bool,
+) -> Result<Vec<CredentialFileBackup>, String> {
+    let mut paths = vec![
+        gemini_dir.join("jetski-standalone-oauth-token"),
+        gemini_dir.join("oauth_creds.json"),
+        gemini_dir.join("google_accounts.json"),
+        gemini_dir.join("antigravity-unified-session"),
+    ];
+    if include_cli {
+        paths.push(
+            gemini_dir
+                .join("antigravity-cli")
+                .join("antigravity-oauth-token"),
+        );
+    }
+
+    let mut backups = Vec::with_capacity(paths.len());
+    for path in paths {
+        match std::fs::read(&path) {
+            Ok(bytes) => backups.push((path, Some(bytes))),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => backups.push((path, None)),
+            Err(err) => {
+                return Err(format!("读取现有凭据文件 {} 失败：{err}", path.display()));
+            }
+        }
+    }
+    Ok(backups)
+}
+
+pub(super) fn restore_gemini_credential_files(backups: &[CredentialFileBackup]) {
+    for (path, prev) in backups {
+        match prev {
+            Some(bytes) => {
+                if let Some(parent) = path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                if let Err(err) = std::fs::write(path, bytes) {
+                    log::warn!("回滚凭据文件 {} 失败：{err}", path.display());
+                }
+            }
+            None => {
+                if let Err(err) = std::fs::remove_file(path)
+                    && err.kind() != std::io::ErrorKind::NotFound
+                {
+                    log::warn!("清理新增凭据文件 {} 失败：{err}", path.display());
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn restore_vscdb_backup(db_path: &Path) {
+    let backup_path = db_path.with_extension("vscdb.backup");
+    if !backup_path.is_file() {
+        return;
+    }
+    if let Err(restore_err) = std::fs::copy(&backup_path, db_path) {
+        log::warn!(
+            "启动失败后回滚数据库 {} 失败：{restore_err}",
+            db_path.display()
+        );
+        return;
+    }
+    for suffix in ["-wal", "-shm"] {
+        let mut sidecar = db_path.as_os_str().to_os_string();
+        sidecar.push(suffix);
+        let sidecar_path = PathBuf::from(sidecar);
+        if let Err(err) = std::fs::remove_file(&sidecar_path)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            log::warn!("回滚数据库后清理 {} 失败：{err}", sidecar_path.display());
         }
     }
 }

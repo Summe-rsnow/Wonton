@@ -321,6 +321,8 @@ fn send_with_headers<B>(
     finish(req)
 }
 
+const MAX_RESPONSE_BYTES: u64 = 4 * 1024 * 1024;
+
 /// The blocking request itself, on a blocking thread.
 pub(super) fn request(
     method: &str,
@@ -347,6 +349,8 @@ pub(super) fn request(
                 let status = response.status().as_u16();
                 response
                     .body_mut()
+                    .with_config()
+                    .limit(MAX_RESPONSE_BYTES)
                     .read_to_string()
                     .map(|text| (status, text))
                     .map_err(|e| {

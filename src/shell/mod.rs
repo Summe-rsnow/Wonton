@@ -47,7 +47,8 @@ pub(crate) fn Screen() -> impl IntoElement {
     // The clock the "3 分钟前" and reset labels read, so they age without a
     // refresh; one tick a minute is enough for minute-grained text.
     let clock = signal(unix_ms() as i64);
-    set_interval(Duration::from_secs(60), move || clock.set(unix_ms() as i64));
+    let clock_task = set_interval(Duration::from_secs(60), move || clock.set(unix_ms() as i64));
+    cleanup(move || clock_task.cancel());
     let notices = NoticeCenter::global();
     notices.install_auto_dismiss();
 
@@ -202,6 +203,7 @@ pub(crate) fn Screen() -> impl IntoElement {
                 search_input_ref,
                 add_dialog_open,
                 pending_delete,
+                any_dialog_open,
             ))
             .child(notices.overlay(move || !any_dialog_open()))
             .child(when(add_dialog_open, move || {
@@ -256,26 +258,33 @@ fn accounts(
     search_input_ref: ElementRef,
     add_dialog_open: Signal<bool>,
     pending_delete: Signal<Option<Vec<u32>>>,
+    any_dialog_open: impl Fn() -> bool + Copy + 'static,
 ) -> impl IntoElement {
-    let drag_keys = drag.clone();
-    effect(move || {
-        if let Some(focused_id) = drag_keys.focused_id.get()
-            && store::search_query().trim().is_empty()
-            && store::account_count() >= 2
+    let drag_up = drag.clone();
+    let drag_down = drag.clone();
+    let key_opts = KeyOptions {
+        scope: KeyScope::Window,
+        when: When::Auto,
+        ..Default::default()
+    };
+    on_key_with("up", key_opts, move |_| {
+        if !untracked(any_dialog_open)
+            && !store::is_keymap_recording()
+            && let Some(focused_id) = drag_up.focused_id.get_untracked()
+            && store::search_query_untracked().trim().is_empty()
+            && untracked(store::account_count) >= 2
         {
-            let drag_up = drag_keys.clone();
-            let drag_down = drag_keys.clone();
-            let opts = KeyOptions {
-                scope: KeyScope::Window,
-                when: When::Auto,
-                ..Default::default()
-            };
-            on_key_with("up", opts, move |_| {
-                let _ = drag_up.move_by_step(focused_id, -1);
-            });
-            on_key_with("down", opts, move |_| {
-                let _ = drag_down.move_by_step(focused_id, 1);
-            });
+            let _ = drag_up.move_by_step(focused_id, -1);
+        }
+    });
+    on_key_with("down", key_opts, move |_| {
+        if !untracked(any_dialog_open)
+            && !store::is_keymap_recording()
+            && let Some(focused_id) = drag_down.focused_id.get_untracked()
+            && store::search_query_untracked().trim().is_empty()
+            && untracked(store::account_count) >= 2
+        {
+            let _ = drag_down.move_by_step(focused_id, 1);
         }
     });
 
