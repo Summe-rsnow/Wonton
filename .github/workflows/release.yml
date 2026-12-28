@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   windows:
-    uses: Summe-rsnow/Bento/.github/workflows/reusable-release-windows.yml@v2.2.3
+    uses: Summe-rsnow/Bento/.github/workflows/reusable-release-windows.yml@v2.2.5
     with:
       exe-name: Wonton.exe
       autostart-id: com.xcmm.wonton
