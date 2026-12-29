@@ -84,8 +84,17 @@ fn find_cli_exe() -> Option<PathBuf> {
 
 fn find_in_path(names: &[&str], filter: impl Fn(&Path) -> bool) -> Option<PathBuf> {
     let path_var = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
-        for name in names {
+    let dirs: Vec<PathBuf> = std::env::split_paths(&path_var).collect();
+    find_in_dirs(&dirs, names, filter)
+}
+
+pub(super) fn find_in_dirs(
+    dirs: &[PathBuf],
+    names: &[&str],
+    filter: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    for name in names {
+        for dir in dirs {
             let candidate = dir.join(name);
             if candidate.is_file() && filter(&candidate) {
                 return Some(candidate);

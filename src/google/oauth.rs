@@ -1,9 +1,13 @@
 //! Google OAuth URL construction, callback parsing, token exchange/refresh,
 //! userinfo lookup, and JSON import/export helpers.
 
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
+use base64::Engine as _;
 use nsh_core::prelude::*;
+use ring::digest::{SHA256, digest};
+use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::Value;
 
 use super::http::send;
@@ -35,9 +39,45 @@ const FORM_HEADERS: &[(&str, &str)] = &[
     ("User-Agent", USER_AGENT),
 ];
 
-/// The authorization URL a browser opens.
+/// RFC 7636 S256 PKCE verifier/challenge pair for loopback OAuth flows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PkcePair {
+    pub verifier: String,
+    pub challenge: String,
+}
+
+/// Generates a CSPRNG S256 PKCE verifier/challenge pair using `ring`.
+pub fn generate_pkce_pair() -> Result<PkcePair, String> {
+    let rng = SystemRandom::new();
+    let mut bytes = [0u8; 32];
+    rng.fill(&mut bytes)
+        .map_err(|_| "无法生成随机 PKCE verifier".to_owned())?;
+    let verifier = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+    let challenge = pkce_challenge_s256(&verifier);
+    Ok(PkcePair {
+        verifier,
+        challenge,
+    })
+}
+
+pub(super) fn pkce_challenge_s256(verifier: &str) -> String {
+    let hash = digest(&SHA256, verifier.as_bytes());
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(hash.as_ref())
+}
+
+/// The authorization URL a browser opens (without PKCE, kept for compatibility).
+#[cfg(test)]
 pub fn auth_url(redirect_uri: &str, state: &str) -> String {
-    let query = [
+    build_auth_url(redirect_uri, state, None)
+}
+
+/// The authorization URL a browser opens with an S256 PKCE challenge.
+pub fn auth_url_with_pkce(redirect_uri: &str, state: &str, code_challenge: &str) -> String {
+    build_auth_url(redirect_uri, state, Some(code_challenge))
+}
+
+fn build_auth_url(redirect_uri: &str, state: &str, code_challenge: Option<&str>) -> String {
+    let mut params = vec![
         ("client_id", OAUTH_CLIENT_ID),
         ("redirect_uri", redirect_uri),
         ("response_type", "code"),
@@ -46,16 +86,22 @@ pub fn auth_url(redirect_uri: &str, state: &str) -> String {
         ("prompt", "consent"),
         ("include_granted_scopes", "true"),
         ("state", state),
-    ]
-    .iter()
-    .map(|(key, value)| format!("{key}={}", percent_encode(value)))
-    .collect::<Vec<_>>()
-    .join("&");
+    ];
+    if let Some(challenge) = code_challenge {
+        params.push(("code_challenge", challenge));
+        params.push(("code_challenge_method", "S256"));
+    }
+    let query = params
+        .iter()
+        .map(|(key, value)| format!("{key}={}", percent_encode(value)))
+        .collect::<Vec<_>>()
+        .join("&");
     format!("{AUTH_URL}?{query}")
 }
 
 /// Reads `code` or `error` and `state` from the callback request line
 /// (`GET /oauth-callback?code=..&state=.. HTTP/1.1` or `?error=..&state=..`).
+/// Rejects duplicate `code`, `state`, or `error` parameters.
 pub fn callback_query(request_line: &str) -> Option<OAuthCallback> {
     let target = request_line.split_whitespace().nth(1)?;
     let (path, raw) = target.split_once('?')?;
@@ -69,9 +115,30 @@ pub fn callback_query(request_line: &str) -> Option<OAuthCallback> {
         let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
         let value = percent_decode(value);
         match key {
-            "code" if !value.is_empty() => code = Some(value),
-            "state" if !value.is_empty() => state = Some(value),
-            "error" if !value.is_empty() => error = Some(value),
+            "code" => {
+                if code.is_some() {
+                    return None;
+                }
+                if !value.is_empty() {
+                    code = Some(value);
+                }
+            }
+            "state" => {
+                if state.is_some() {
+                    return None;
+                }
+                if !value.is_empty() {
+                    state = Some(value);
+                }
+            }
+            "error" => {
+                if error.is_some() {
+                    return None;
+                }
+                if !value.is_empty() {
+                    error = Some(value);
+                }
+            }
             _ => {}
         }
     }
@@ -111,10 +178,11 @@ pub fn parse_tokens(input: &str) -> Vec<String> {
             }
         }
     }
-    let mut seen = Vec::new();
+    let mut seen_set = HashSet::with_capacity(tokens.len());
+    let mut seen = Vec::with_capacity(tokens.len());
     for token in tokens {
         let token = token.trim().to_owned();
-        if !token.is_empty() && !seen.contains(&token) {
+        if !token.is_empty() && seen_set.insert(token.clone()) {
             seen.push(token);
         }
     }
@@ -158,20 +226,19 @@ pub fn parse_import_entries(input: &str) -> Result<Vec<ImportEntry>, String> {
     }
 
     let mut entries: Vec<ImportEntry> = Vec::new();
+    let mut index_by_token: HashMap<String, usize> = HashMap::new();
     for item in raw_items {
         let Some(token) = extract_refresh_token(item) else {
             continue;
         };
         let email = extract_email_hint(item);
-        if let Some(existing) = entries
-            .iter_mut()
-            .find(|entry| entry.refresh_token == token)
-        {
-            if existing.email.is_none() {
-                existing.email = email;
+        if let Some(&idx) = index_by_token.get(&token) {
+            if entries[idx].email.is_none() {
+                entries[idx].email = email;
             }
             continue;
         }
+        index_by_token.insert(token.clone(), entries.len());
         entries.push(ImportEntry {
             email,
             refresh_token: token,
@@ -219,14 +286,16 @@ pub(super) fn parse_tokens_body(body: &str) -> Result<Tokens, String> {
     let expires_in = root
         .get("expires_in")
         .and_then(Value::as_i64)
-        .unwrap_or(3600);
+        .unwrap_or(3600)
+        .clamp(0, 365 * 86_400);
     Ok(Tokens {
         access_token,
         refresh_token: root
             .get("refresh_token")
             .and_then(Value::as_str)
             .map(str::to_owned),
-        expires_at: (nsh_core::time::unix_ms() as i64) + expires_in * 1000,
+        expires_at: (nsh_core::time::unix_ms() as i64)
+            .saturating_add(expires_in.saturating_mul(1000)),
     })
 }
 
@@ -276,23 +345,28 @@ pub(super) fn sanitize_oauth_error(status: u16, body: &str) -> String {
     format!("HTTP {status}")
 }
 
-/// Exchanges an authorization code for tokens.
-pub async fn exchange_code(
+/// Exchanges an authorization code for tokens (with optional S256 PKCE verifier).
+pub async fn exchange_code_with_pkce(
     code: &str,
     redirect_uri: &str,
+    code_verifier: Option<&str>,
     proxy: ProxyConfig,
 ) -> Result<Tokens, String> {
-    let body = [
+    let mut params = vec![
         ("client_id", OAUTH_CLIENT_ID),
         ("client_secret", OAUTH_CLIENT_SECRET),
         ("code", code),
         ("redirect_uri", redirect_uri),
         ("grant_type", "authorization_code"),
-    ]
-    .iter()
-    .map(|(key, value)| format!("{key}={}", percent_encode(value)))
-    .collect::<Vec<_>>()
-    .join("&");
+    ];
+    if let Some(verifier) = code_verifier {
+        params.push(("code_verifier", verifier));
+    }
+    let body = params
+        .iter()
+        .map(|(key, value)| format!("{key}={}", percent_encode(value)))
+        .collect::<Vec<_>>()
+        .join("&");
     let (status, text) = send(
         "POST",
         TOKEN_URL.to_owned(),

@@ -104,6 +104,19 @@ struct SearchQuerySlot(String);
 #[derive(Clone, Default)]
 struct ProxyDraftSlot(Option<(String, String)>);
 
+#[derive(Clone, Default)]
+struct StorageLockedSlot(bool);
+
+pub(super) fn is_storage_locked() -> bool {
+    try_global::<StorageLockedSlot>()
+        .map(|slot| slot.with_untracked(|s| s.0))
+        .unwrap_or(false)
+}
+
+pub(super) fn set_storage_locked(locked: bool) {
+    global::<StorageLockedSlot>().set(StorageLockedSlot(locked));
+}
+
 fn proxy_draft_slot() -> Signal<ProxyDraftSlot> {
     global::<ProxyDraftSlot>()
 }
@@ -605,17 +618,26 @@ pub(crate) fn remove_accounts(ids: &[u32]) {
     if ids.is_empty() {
         return;
     }
+    let blocked_switching = switching_account_id().is_some_and(|sid| ids.contains(&sid));
     let mut removed = 0usize;
     state().update(|state| {
         removed = remove_accounts_from_state(state, ids);
     });
     if removed == 0 {
+        if blocked_switching {
+            set_notice("该账号正在切换中，请稍后再删除", Tone::Info);
+        }
         return;
     }
     if !save() {
         return;
     }
-    if removed == 1 {
+    if blocked_switching {
+        set_notice(
+            format!("已删除 {removed} 个账号（正在切换中的账号已跳过）"),
+            Tone::Info,
+        );
+    } else if removed == 1 {
         set_notice("已删除账号", Tone::Info);
     } else {
         set_notice(format!("已删除 {removed} 个账号"), Tone::Info);
@@ -624,17 +646,19 @@ pub(crate) fn remove_accounts(ids: &[u32]) {
 
 pub(super) fn remove_accounts_from_state(state: &mut State, ids: &[u32]) -> usize {
     let before = state.accounts.len();
+    let switching = state.switching_account_id;
+    let should_remove = |id: u32| ids.contains(&id) && switching != Some(id);
     let clears_last_used = state.last_used_email.as_deref().is_some_and(|last| {
         state
             .accounts
             .iter()
-            .any(|account| ids.contains(&account.id) && account.email.eq_ignore_ascii_case(last))
+            .any(|account| should_remove(account.id) && account.email.eq_ignore_ascii_case(last))
     });
-    state.accounts.retain(|account| !ids.contains(&account.id));
+    state.accounts.retain(|account| !should_remove(account.id));
     state.selected_ids.retain(|selected| {
-        !ids.contains(selected) && state.accounts.iter().any(|a| a.id == *selected)
+        !should_remove(*selected) && state.accounts.iter().any(|a| a.id == *selected)
     });
-    state.refreshing_ids.retain(|id| !ids.contains(id));
+    state.refreshing_ids.retain(|id| !should_remove(*id));
     if clears_last_used {
         state.last_used_email = None;
     }

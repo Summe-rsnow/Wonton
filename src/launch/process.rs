@@ -5,15 +5,19 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::config::{
-    apply_proxy_env, build_gui_args, has_unsafe_shell_metachars, validate_launch_arg,
+    apply_proxy_env, build_gui_args, has_unsafe_shell_metachars, is_batch_script, validate_cmd_arg,
+    validate_launch_arg,
 };
-use super::credentials::write_file_credentials;
 #[cfg(windows)]
 use super::credentials::{
-    restore_windows_keyring, snapshot_windows_keyring, write_windows_keyring,
+    restore_windows_keyring, snapshot_windows_keyring, validate_keyring_payload_size,
+    write_windows_keyring,
 };
+use super::credentials::{write_file_credentials, write_restricted_file};
 use super::detect::{detect_target_for, home_dir};
 use super::{LaunchArgsConfig, LaunchOutcome, LaunchTarget, ProxyConfig, SwitchCredentials};
+#[cfg(test)]
+pub(super) use crate::localdb::restore_vscdb_backup;
 
 /// Starts the specified Antigravity client (`Classic`, `Ide`, or `Cli`) behind
 /// `proxy` with optional custom `launch_args`, without altering account credentials.
@@ -32,14 +36,14 @@ pub fn launch_target(
                 "没有找到 Antigravity.exe，请确认已安装或已改到默认目录".to_owned()
             })?;
             #[cfg(windows)]
-            close_processes_matching_exe(&exe);
+            close_processes_matching_exe(&exe)?;
             spawn_gui(&exe, proxy, &extra_args)
         }
         LaunchTarget::Ide => {
             let exe = detect_target_for(LaunchTarget::Ide)
                 .ok_or_else(|| "没有找到 Antigravity IDE，请确认已安装".to_owned())?;
             #[cfg(windows)]
-            close_processes_matching_exe(&exe);
+            close_processes_matching_exe(&exe)?;
             spawn_gui(&exe, proxy, &extra_args)
         }
         LaunchTarget::Cli => {
@@ -69,12 +73,15 @@ pub fn switch_and_launch(
                     "没有找到 Antigravity.exe，请确认已安装".to_owned()
                 }
             })?;
+            // Validate and snapshot credentials before closing the running client.
             #[cfg(windows)]
-            close_processes_matching_exe(&exe);
-
+            validate_keyring_payload_size(creds)?;
             let file_backups = snapshot_gemini_credential_files(false)?;
             #[cfg(windows)]
             let keyring_backup = snapshot_windows_keyring()?;
+
+            #[cfg(windows)]
+            close_processes_matching_exe(&exe)?;
 
             if let Err(err) = write_file_credentials(creds, false) {
                 restore_gemini_credential_files(&file_backups);
@@ -104,19 +111,24 @@ pub fn switch_and_launch(
             if let Err(err) = write_windows_keyring(creds) {
                 restore_windows_keyring(&keyring_backup);
                 if let Some(ref db_path) = injected_db {
-                    restore_vscdb_backup(db_path);
+                    crate::localdb::restore_vscdb_backup(db_path);
                 }
                 restore_gemini_credential_files(&file_backups);
                 return Err(err);
             }
 
             match spawn_gui(&exe, proxy, &extra_args) {
-                Ok(pid) => Ok(LaunchOutcome::Started { pid }),
+                Ok(pid) => {
+                    if let Some(ref db_path) = injected_db {
+                        crate::localdb::remove_vscdb_backup(db_path);
+                    }
+                    Ok(LaunchOutcome::Started { pid })
+                }
                 Err(err) => {
                     #[cfg(windows)]
                     restore_windows_keyring(&keyring_backup);
                     if let Some(ref db_path) = injected_db {
-                        restore_vscdb_backup(db_path);
+                        crate::localdb::restore_vscdb_backup(db_path);
                     }
                     restore_gemini_credential_files(&file_backups);
                     Err(err)
@@ -204,7 +216,7 @@ pub(super) fn restore_gemini_credential_files(backups: &[CredentialFileBackup]) 
                 if let Some(parent) = path.parent() {
                     let _ = std::fs::create_dir_all(parent);
                 }
-                if let Err(err) = std::fs::write(path, bytes) {
+                if let Err(err) = write_restricted_file(path, bytes) {
                     log::warn!("回滚凭据文件 {} 失败：{err}", path.display());
                 }
             }
@@ -215,30 +227,6 @@ pub(super) fn restore_gemini_credential_files(backups: &[CredentialFileBackup]) 
                     log::warn!("清理新增凭据文件 {} 失败：{err}", path.display());
                 }
             }
-        }
-    }
-}
-
-pub(super) fn restore_vscdb_backup(db_path: &Path) {
-    let backup_path = db_path.with_extension("vscdb.backup");
-    if !backup_path.is_file() {
-        return;
-    }
-    if let Err(restore_err) = std::fs::copy(&backup_path, db_path) {
-        log::warn!(
-            "启动失败后回滚数据库 {} 失败：{restore_err}",
-            db_path.display()
-        );
-        return;
-    }
-    for suffix in ["-wal", "-shm"] {
-        let mut sidecar = db_path.as_os_str().to_os_string();
-        sidecar.push(suffix);
-        let sidecar_path = PathBuf::from(sidecar);
-        if let Err(err) = std::fs::remove_file(&sidecar_path)
-            && err.kind() != std::io::ErrorKind::NotFound
-        {
-            log::warn!("回滚数据库后清理 {} 失败：{err}", sidecar_path.display());
         }
     }
 }
@@ -271,8 +259,16 @@ pub(super) fn validate_cli_invocation(cli: &Path, extra_args: &[String]) -> Resu
     if has_unsafe_shell_metachars(&path_str) {
         return Err("CLI 路径包含不安全字符".to_owned());
     }
+    let batch = is_batch_script(cli);
+    if batch && path_str.chars().any(|ch| matches!(ch, '!' | '"')) {
+        return Err("CLI 批处理路径包含不安全字符".to_owned());
+    }
     for arg in extra_args {
-        validate_launch_arg(arg)?;
+        if batch {
+            validate_cmd_arg(arg)?;
+        } else {
+            validate_launch_arg(arg)?;
+        }
     }
     Ok(())
 }
@@ -330,14 +326,23 @@ pub(super) fn should_terminate_process(candidate_exe: &Path, target_exe: &Path) 
 }
 
 #[cfg(windows)]
-fn close_processes_matching_exe(target_exe: &Path) {
+fn system32_taskkill_path() -> PathBuf {
+    let sys_root = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    sys_root.join("System32").join("taskkill.exe")
+}
+
+#[cfg(windows)]
+fn close_processes_matching_exe(target_exe: &Path) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
 
     const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
     const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const INVALID_HANDLE: isize = -1;
-    const WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(2000);
+    const GRACEFUL_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
+    const FORCE_WAIT: std::time::Duration = std::time::Duration::from_millis(2000);
     const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
 
     #[repr(C)]
@@ -424,19 +429,48 @@ fn close_processes_matching_exe(target_exe: &Path) {
 
     let matching_pids = find_matching_pids();
     if matching_pids.is_empty() {
-        return;
+        return Ok(());
     }
-    for pid in matching_pids {
-        let _ = Command::new("taskkill")
+    let taskkill = system32_taskkill_path();
+    // Attempt a graceful close first so the IDE can flush/save state before escalating to /F /T.
+    for pid in &matching_pids {
+        let _ = Command::new(&taskkill)
+            .args(["/PID", &pid.to_string()])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+    }
+    let graceful_started = std::time::Instant::now();
+    while graceful_started.elapsed() < GRACEFUL_WAIT {
+        if find_matching_pids().is_empty() {
+            return Ok(());
+        }
+        std::thread::sleep(POLL_INTERVAL);
+    }
+
+    let remaining = find_matching_pids();
+    if remaining.is_empty() {
+        return Ok(());
+    }
+    for pid in &remaining {
+        let _ = Command::new(&taskkill)
             .args(["/F", "/T", "/PID", &pid.to_string()])
             .creation_flags(CREATE_NO_WINDOW)
             .output();
     }
-    let started = std::time::Instant::now();
-    while started.elapsed() < WAIT_TIMEOUT {
+    let force_started = std::time::Instant::now();
+    while force_started.elapsed() < FORCE_WAIT {
         if find_matching_pids().is_empty() {
-            return;
+            return Ok(());
         }
         std::thread::sleep(POLL_INTERVAL);
+    }
+    let survivors = find_matching_pids();
+    if survivors.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "无法关闭正在运行的 Antigravity 进程（PID {:?}），请先手动退出后再重试",
+            survivors
+        ))
     }
 }

@@ -154,7 +154,7 @@ pub(crate) fn Screen() -> impl IntoElement {
     on_key_with(
         "escape",
         KeyOptions {
-            when: When::Always,
+            when: When::Auto,
             ..Default::default()
         },
         move |_| {

@@ -406,6 +406,128 @@ fn restore_vscdb_backup_restores_db_and_removes_stale_wal_and_shm_sidecars() {
     assert_eq!(std::fs::read(&db_path).unwrap(), b"original-db-bytes");
     assert!(!wal_path.exists(), "stale -wal sidecar must be removed");
     assert!(!shm_path.exists(), "stale -shm sidecar must be removed");
+    assert!(
+        !backup_path.exists(),
+        "backup must be removed after successful restore"
+    );
+
+    // When WAL/SHM existed at backup time, restore must bring them back verbatim.
+    let wal_bak = dir.join("state.vscdb-wal.backup");
+    let shm_bak = dir.join("state.vscdb-shm.backup");
+    std::fs::write(&backup_path, b"orig-db").unwrap();
+    std::fs::write(&wal_bak, b"orig-wal").unwrap();
+    std::fs::write(&shm_bak, b"orig-shm").unwrap();
+    std::fs::write(&db_path, b"dirty-db").unwrap();
+    std::fs::write(&wal_path, b"dirty-wal").unwrap();
+    std::fs::write(&shm_path, b"dirty-shm").unwrap();
+
+    restore_vscdb_backup(&db_path);
+    assert_eq!(std::fs::read(&db_path).unwrap(), b"orig-db");
+    assert_eq!(std::fs::read(&wal_path).unwrap(), b"orig-wal");
+    assert_eq!(std::fs::read(&shm_path).unwrap(), b"orig-shm");
+    assert!(!backup_path.exists());
+    assert!(!wal_bak.exists());
+    assert!(!shm_bak.exists());
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rejects_invalid_proxy_hosts_and_redacts_display_url() {
+    for bad_host in [
+        "user:pass@127.0.0.1",
+        "127.0.0.1@evil.com",
+        "127.0.0.1/path",
+        "127.0.0.1?q=1",
+        "127.0.0.1#frag",
+        r"127.0.0.1\evil",
+        "127.0.0.1:8080",
+        "::1",
+        "bad host",
+        "-bad.host",
+        "bad-.host",
+        "127.0.0.1\n",
+    ] {
+        let proxy = ProxyConfig {
+            enabled: true,
+            protocol: "http".to_owned(),
+            host: bad_host.to_owned(),
+            port: 7890,
+        };
+        assert!(
+            proxy.validate_endpoint().is_err(),
+            "expected proxy host rejection for {bad_host:?}"
+        );
+    }
+
+    for ok_host in ["127.0.0.1", "localhost", "proxy.local", "[::1]"] {
+        let proxy = ProxyConfig {
+            enabled: true,
+            protocol: "http".to_owned(),
+            host: ok_host.to_owned(),
+            port: 7890,
+        };
+        assert!(
+            proxy.validate_endpoint().is_ok(),
+            "expected valid proxy host for {ok_host:?}"
+        );
+    }
+
+    let ipv6_raw = ProxyConfig {
+        enabled: true,
+        protocol: "http".to_owned(),
+        host: "::1".to_owned(),
+        port: 7890,
+    };
+    assert_eq!(ipv6_raw.url(), "http://[::1]:7890");
+
+    let with_userinfo = ProxyConfig {
+        enabled: true,
+        protocol: "http".to_owned(),
+        host: "alice:secret@127.0.0.1".to_owned(),
+        port: 7890,
+    };
+    assert_eq!(with_userinfo.display_url(), "http://***@127.0.0.1:7890");
+    assert!(!with_userinfo.display_url().contains("secret"));
+}
+
+#[test]
+fn validates_credential_blob_size_limit() {
+    use super::credentials::{CRED_MAX_CREDENTIAL_BLOB_SIZE, validate_credential_blob_size};
+
+    assert!(validate_credential_blob_size(0).is_ok());
+    assert!(validate_credential_blob_size(CRED_MAX_CREDENTIAL_BLOB_SIZE).is_ok());
+    assert!(validate_credential_blob_size(CRED_MAX_CREDENTIAL_BLOB_SIZE + 1).is_err());
+}
+
+#[test]
+fn rejects_batch_cli_metachars_and_prefers_exe_on_path() {
+    let dir = std::env::temp_dir().join(format!("wonton_batch_cli_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let cmd_path = dir.join("agy.cmd");
+    std::fs::write(&cmd_path, b"@echo off\r\n").unwrap();
+
+    for bad in ["--x=!SECRET!", "--x=\"quoted\"", "--x=(a)"] {
+        assert!(
+            validate_cli_invocation(&cmd_path, &[bad.to_owned()]).is_err(),
+            "expected .cmd rejection for {bad}"
+        );
+    }
+    assert!(validate_cli_invocation(&cmd_path, &["--verbose".to_owned()]).is_ok());
+
+    let dir2 = std::env::temp_dir().join(format!("wonton_batch_cli2_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir2);
+    std::fs::create_dir_all(&dir2).unwrap();
+    let exe_path = dir2.join("agy.exe");
+    std::fs::write(&exe_path, b"stub").unwrap();
+    let found = super::detect::find_in_dirs(
+        &[dir.clone(), dir2.clone()],
+        &["agy.exe", "agy.cmd", "agy"],
+        |_| true,
+    );
+    assert_eq!(found.as_deref(), Some(exe_path.as_path()));
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&dir2);
 }

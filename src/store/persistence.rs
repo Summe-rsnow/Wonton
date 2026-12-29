@@ -7,7 +7,9 @@ use nsh_core::time::unix_ms;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::crypto::{STORAGE_KEY, decode_storage_with_migration, encode_storage};
-use super::state::{Account, Tone, set_notice, state};
+use super::state::{Account, Tone, is_storage_locked, set_notice, set_storage_locked, state};
+
+pub(super) const STORAGE_KEY_CORRUPT_BACKUP: &str = "wonton.state.v1.corrupt.backup";
 use crate::google::{self, AccountTier, ModelQuota};
 use crate::launch::{LaunchArgsConfig, ProxyConfig};
 
@@ -89,17 +91,23 @@ pub(crate) fn load() {
 pub(crate) fn load_without_os_autostart() {
     super::keymap::load_persisted_keymap();
     let Some(raw) = Storage::get_item(STORAGE_KEY) else {
+        set_storage_locked(false);
         set_color_scheme(Appearance::System);
         return;
     };
     let Some(decoded) = decode_storage_with_migration(&raw) else {
+        backup_corrupt_storage(&raw, "无法解密本地状态");
+        set_storage_locked(true);
         set_color_scheme(Appearance::System);
         return;
     };
     let Ok(saved) = serde_json::from_str::<Saved>(&decoded.json) else {
+        backup_corrupt_storage(&raw, "解析本地状态 JSON 失败");
+        set_storage_locked(true);
         set_color_scheme(Appearance::System);
         return;
     };
+    set_storage_locked(false);
     let loaded_theme = saved.theme;
     let loaded_close_behavior = saved.close_behavior;
     let loaded_launch_args = saved.launch_args;
@@ -146,9 +154,27 @@ pub(crate) fn load_without_os_autostart() {
     }
 }
 
+fn backup_corrupt_storage(raw: &str, reason: &str) {
+    log::error!("{reason}，已锁定保存以防覆盖原数据");
+    if Storage::get_item(STORAGE_KEY_CORRUPT_BACKUP).is_none()
+        && let Err(err) = Storage::set_item(STORAGE_KEY_CORRUPT_BACKUP, raw.to_owned())
+    {
+        log::error!("备份损坏的本地存储失败：{err}");
+    }
+    set_notice(
+        format!("{reason}，已备份原数据并暂停自动保存以免覆盖"),
+        Tone::Bad,
+    );
+}
+
 /// Writes the accounts, proxy, theme, and close preference to storage,
 /// surfacing any persistence failure to the user.
 pub(super) fn save() -> bool {
+    if is_storage_locked() {
+        log::error!("本地存储处于损坏锁定状态，拒绝覆盖 {STORAGE_KEY}");
+        set_notice("本地存储无法读取，已暂停保存以防覆盖原数据", Tone::Bad);
+        return false;
+    }
     let saved = state().with(|state| Saved {
         accounts: state
             .accounts

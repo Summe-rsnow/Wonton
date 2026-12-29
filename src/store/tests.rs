@@ -705,3 +705,125 @@ fn oauth_bounded_reader_enforces_total_request_deadline_and_cancel() {
     drop(server2);
     let _ = staller.join();
 }
+
+#[test]
+fn corrupt_storage_backs_up_locks_save_and_surfaces_notice() {
+    use super::persistence::STORAGE_KEY_CORRUPT_BACKUP;
+
+    let raw_corrupt = "corrupt-not-valid-envelope";
+    let backend = MemoryStorage::seeded([(STORAGE_KEY, raw_corrupt.to_owned())]);
+
+    #[component]
+    fn CorruptDriver() -> impl IntoElement {
+        load_without_os_autostart();
+        assert_eq!(account_count(), 0);
+        assert!(notice().is_some_and(|n| n.tone == Tone::Bad));
+        assert!(!set_proxy(ProxyConfig::default()));
+        view()
+    }
+
+    let mut core = Core::new(ApproxTextEngine, size(px(640.0), px(480.0)));
+    core.set_storage(Some(backend.clone()));
+    core.mount_root(&Root::of::<CorruptDriver>());
+    let _ = core.commit();
+
+    assert_eq!(backend.get(STORAGE_KEY).as_deref(), Some(raw_corrupt));
+    assert_eq!(
+        backend.get(STORAGE_KEY_CORRUPT_BACKUP).as_deref(),
+        Some(raw_corrupt)
+    );
+}
+
+#[test]
+fn remove_accounts_skips_in_flight_switching_account() {
+    let mut state = State {
+        accounts: vec![
+            Account {
+                id: 1,
+                email: "a@b.c".to_owned(),
+                refresh_token: "1//a".to_owned(),
+                tier: None,
+                models: Vec::new(),
+                fetched_at: None,
+                error: None,
+                needs_login: false,
+                access_token: None,
+                expires_at: 0,
+            },
+            Account {
+                id: 2,
+                email: "d@e.f".to_owned(),
+                refresh_token: "1//d".to_owned(),
+                tier: None,
+                models: Vec::new(),
+                fetched_at: None,
+                error: None,
+                needs_login: false,
+                access_token: None,
+                expires_at: 0,
+            },
+        ],
+        switching_account_id: Some(1),
+        last_used_email: Some("a@b.c".to_owned()),
+        ..State::default()
+    };
+
+    assert_eq!(remove_accounts_from_state(&mut state, &[1, 2]), 1);
+    assert_eq!(state.accounts.len(), 1);
+    assert_eq!(state.accounts[0].id, 1);
+    assert_eq!(state.last_used_email.as_deref(), Some("a@b.c"));
+}
+
+#[test]
+fn merge_quota_models_drops_expired_weekly_and_non_argon_carryover() {
+    let now_ms = crate::format::parse_rfc3339("2026-11-25T10:00:00Z").expect("now");
+    let prev = vec![ModelQuota {
+        name: "Gemini".to_owned(),
+        remaining: 0.25,
+        reset: Some("2026-11-25T09:00:00Z".to_owned()),
+        weekly_remaining: Some(0.10),
+        weekly_reset: Some("2026-11-25T09:30:00Z".to_owned()),
+        is_weekly_only: false,
+    }];
+
+    // Missing weekly_remaining must NOT inherit an already-expired weekly window.
+    let next_5h = vec![ModelQuota {
+        name: "Gemini".to_owned(),
+        remaining: 0.90,
+        reset: Some("2026-11-25T14:00:00Z".to_owned()),
+        weekly_remaining: None,
+        weekly_reset: None,
+        is_weekly_only: false,
+    }];
+    let merged_5h = merge_quota_models(&prev, next_5h, now_ms);
+    assert_eq!(merged_5h[0].weekly_remaining, None);
+    assert_eq!(merged_5h[0].weekly_reset, None);
+
+    // Tier downgrade to weekly-only must NOT overwrite with an expired 5H window.
+    let next_weekly = vec![ModelQuota {
+        name: "Gemini".to_owned(),
+        remaining: 0.75,
+        reset: Some("2026-12-01T10:00:00Z".to_owned()),
+        weekly_remaining: Some(0.75),
+        weekly_reset: Some("2026-12-01T10:00:00Z".to_owned()),
+        is_weekly_only: true,
+    }];
+    let merged_weekly = merge_quota_models(&prev, next_weekly, now_ms);
+    assert!(merged_weekly[0].is_weekly_only);
+    assert!((merged_weekly[0].remaining - 0.75).abs() < f32::EPSILON);
+}
+
+#[test]
+fn is_dead_token_ignores_generic_400_and_proxy_401() {
+    assert!(is_dead_token(
+        "续期失败：HTTP 400 (invalid_grant: Bad Request)"
+    ));
+    assert!(is_dead_token("续期失败：HTTP 400 (unauthorized_client)"));
+    assert!(is_dead_token("续期失败：HTTP 401"));
+    assert!(!is_dead_token(
+        "续期失败：HTTP 400 (temporarily_unavailable)"
+    ));
+    assert!(!is_dead_token(
+        "经代理 http://127.0.0.1:7890 请求失败：HTTP 401"
+    ));
+}

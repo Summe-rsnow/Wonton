@@ -834,3 +834,35 @@ fn sanitizes_oauth_errors_without_leaking_raw_body() {
     let rate_limit = sanitize_oauth_error(429, r#"{"error":{"status":"RESOURCE_EXHAUSTED"}}"#);
     assert_eq!(rate_limit, "HTTP 429 (RESOURCE_EXHAUSTED)");
 }
+
+#[test]
+fn pkce_pair_and_duplicate_callback_query_rejection() {
+    let pkce = generate_pkce_pair().expect("pkce");
+    assert_eq!(pkce.verifier.len(), 43);
+    assert_eq!(pkce.challenge.len(), 43);
+    assert_ne!(pkce.verifier, pkce.challenge);
+    let url = auth_url_with_pkce(
+        "http://127.0.0.1:8080/oauth-callback",
+        "st",
+        &pkce.challenge,
+    );
+    assert!(url.contains(&format!("code_challenge={}", pkce.challenge)));
+    assert!(url.contains("code_challenge_method=S256"));
+
+    assert!(callback_query("GET /oauth-callback?state=bad&code=abc&state=good HTTP/1.1").is_none());
+    assert!(callback_query("GET /oauth-callback?state=s&code=a&code=b HTTP/1.1").is_none());
+    assert!(callback_query("GET /oauth-callback?state=s&error=a&error=b HTTP/1.1").is_none());
+}
+
+#[test]
+fn parse_tokens_body_clamps_extreme_expires_in() {
+    let huge = parse_tokens_body(r#"{"access_token":"ya29.ok","expires_in":9223372036854775807}"#)
+        .expect("huge expires_in");
+    let now = nsh_core::time::unix_ms() as i64;
+    assert!(huge.expires_at >= now);
+    assert!(huge.expires_at <= now + 366 * 86_400 * 1000);
+
+    let neg = parse_tokens_body(r#"{"access_token":"ya29.ok","expires_in":-500}"#)
+        .expect("negative expires_in");
+    assert!(neg.expires_at >= now - 1000);
+}

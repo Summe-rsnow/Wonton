@@ -170,41 +170,57 @@ impl VirtualDragReorder {
     }
 
     pub(super) fn move_to(&self, id: u32, page_y: f32) {
-        let mut active_ref = self.active.borrow_mut();
-        let Some(drag) = active_ref.as_mut() else {
-            return;
+        let (dy, reorder_update) = {
+            let mut active_ref = self.active.borrow_mut();
+            let Some(drag) = active_ref.as_mut() else {
+                return;
+            };
+            if drag.id != id {
+                return;
+            }
+            let dy = (page_y - drag.start_page_y).clamp(drag.min_dy, drag.max_dy);
+            drag.dy = dy;
+
+            let drag_center =
+                drag.slots[drag.from_index].y + drag.slots[drag.from_index].height * 0.5 + dy;
+            let next_to =
+                target_index_for_center(drag.from_index, drag.to_index, drag_center, &drag.slots);
+            if next_to == drag.to_index {
+                (dy, None)
+            } else {
+                drag.to_index = next_to;
+                (
+                    dy,
+                    Some((
+                        drag.from_index,
+                        next_to,
+                        drag.dragged_span,
+                        drag.slots.clone(),
+                    )),
+                )
+            }
         };
-        if drag.id != id {
-            return;
-        }
-        let dy = (page_y - drag.start_page_y).clamp(drag.min_dy, drag.max_dy);
-        drag.dy = dy;
 
         if let Some(motion) = self.motions.borrow().get(&id) {
             motion.offset_y.set(dy);
         }
 
-        let drag_center =
-            drag.slots[drag.from_index].y + drag.slots[drag.from_index].height * 0.5 + dy;
-        let next_to =
-            target_index_for_center(drag.from_index, drag.to_index, drag_center, &drag.slots);
-        if next_to == drag.to_index {
+        let Some((from_index, next_to, dragged_span, slots)) = reorder_update else {
             return;
-        }
-        drag.to_index = next_to;
+        };
         self.insertion.set(Some(DragInsertion {
             id,
-            from_index: drag.from_index,
+            from_index,
             to_index: next_to,
         }));
 
         let instant = untracked(is_reduced_motion);
         let mut motions = self.motions.borrow_mut();
-        for (idx, slot) in drag.slots.iter().enumerate() {
+        for (idx, slot) in slots.iter().enumerate() {
             if slot.id == id {
                 continue;
             }
-            let target_shift = sibling_shift_for(idx, drag.from_index, next_to, drag.dragged_span);
+            let target_shift = sibling_shift_for(idx, from_index, next_to, dragged_span);
             if let Some(motion) = motions.get_mut(&slot.id)
                 && (motion.last_shift - target_shift).abs() > 0.5
             {

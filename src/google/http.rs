@@ -302,7 +302,10 @@ pub(super) fn probe_proxy_url(url: &str, proxy: &ProxyConfig) -> Result<u64, Str
             }
             Err(error) => {
                 let retryable = is_retryable_ureq_error(&error);
-                Err((format!("经代理 {proxy_url} 连接失败：{error}"), retryable))
+                Err((
+                    format!("经代理 {} 连接失败：{error}", proxy.display_url()),
+                    retryable,
+                ))
             }
         }
     })
@@ -361,7 +364,10 @@ pub(super) fn request(
             Err(error) if proxy.enabled => {
                 let retryable = is_retryable_ureq_error(&error);
                 Err((
-                    format!("经代理 {proxy} 请求失败：{error}", proxy = proxy.url()),
+                    format!(
+                        "经代理 {proxy} 请求失败：{error}",
+                        proxy = proxy.display_url()
+                    ),
                     retryable,
                 ))
             }

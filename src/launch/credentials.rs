@@ -83,29 +83,60 @@ fn create_restricted_dir_all(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn write_restricted_file(path: &Path, contents: &[u8]) -> Result<(), String> {
-    #[cfg(unix)]
-    {
-        use std::io::Write;
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+pub(super) const CRED_MAX_CREDENTIAL_BLOB_SIZE: usize = 2560;
 
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(path)
-            .map_err(|e| format!("打开文件 {} 失败：{e}", path.display()))?;
-        file.write_all(contents)
-            .map_err(|e| format!("写入文件 {} 失败：{e}", path.display()))?;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-            .map_err(|e| format!("设置文件权限 {} 失败：{e}", path.display()))?;
+pub(super) fn validate_credential_blob_size(len: usize) -> Result<(), String> {
+    if len > CRED_MAX_CREDENTIAL_BLOB_SIZE {
+        return Err(format!(
+            "凭据数据过大（{len} 字节，超过 Windows 凭据管理器上限 {CRED_MAX_CREDENTIAL_BLOB_SIZE} 字节）"
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+pub(super) fn validate_keyring_payload_size(creds: &SwitchCredentials) -> Result<(), String> {
+    let legacy_json = build_keyring_json(creds)?;
+    validate_credential_blob_size(legacy_json.len())
+}
+
+pub(super) fn write_restricted_file(path: &Path, contents: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("cred");
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent.join(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
+
+    let write_res = (|| -> std::io::Result<()> {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(&tmp_path)?;
+        file.write_all(contents)?;
+        file.sync_all()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600))?;
+        }
+        std::fs::rename(&tmp_path, path)?;
         Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("写入文件 {} 失败：{err}", path.display()));
     }
-    #[cfg(not(unix))]
-    {
-        std::fs::write(path, contents).map_err(|e| format!("写入文件 {} 失败：{e}", path.display()))
-    }
+    Ok(())
 }
 
 pub(super) fn write_file_credentials(
@@ -298,6 +329,8 @@ mod win_cred {
     }
 
     pub(super) fn write(target: &str, user_name: &str, secret: &[u8]) -> Result<(), String> {
+        super::validate_credential_blob_size(secret.len())?;
+        let blob_size = u32::try_from(secret.len()).map_err(|_| "凭据数据大小溢出".to_owned())?;
         let target_wide = encode_wide(target);
         let user_wide = encode_wide(user_name);
 
@@ -310,7 +343,7 @@ mod win_cred {
                 dw_low_date_time: 0,
                 dw_high_date_time: 0,
             },
-            credential_blob_size: secret.len() as u32,
+            credential_blob_size: blob_size,
             credential_blob: secret.as_ptr(),
             persist: CRED_PERSIST_LOCAL_MACHINE,
             attribute_count: 0,
@@ -319,8 +352,8 @@ mod win_cred {
             user_name: user_wide.as_ptr(),
         };
 
+        // CredWriteW atomically replaces an existing credential with the same target/type.
         unsafe {
-            let _ = CredDeleteW(target_wide.as_ptr(), CRED_TYPE_GENERIC, 0);
             if CredWriteW(&cred, 0) == 0 {
                 let err = std::io::Error::last_os_error();
                 return Err(format!("写入系统凭据管理器（{target}）失败：{err}"));

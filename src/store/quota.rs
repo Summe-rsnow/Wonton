@@ -35,12 +35,14 @@ pub(super) fn merge_quota_models(
             if !row.is_weekly_only
                 && row.weekly_remaining.is_none()
                 && prev.weekly_remaining.is_some()
+                && unexpired_reset(&prev.weekly_reset, now_ms).is_some()
             {
                 row.weekly_remaining = prev.weekly_remaining;
                 row.weekly_reset = prev.weekly_reset.clone();
             } else if row.is_weekly_only
                 && !prev.is_weekly_only
                 && !row.name.to_lowercase().contains("argon")
+                && unexpired_reset(&prev.reset, now_ms).is_some()
             {
                 row.remaining = prev.remaining;
                 row.reset = prev.reset.clone();
@@ -101,7 +103,7 @@ pub(super) fn set_token(id: u32, tokens: google::Tokens) {
 /// A usable access token for `account`, renewing it when it is close to
 /// expiry. Writes the renewed token to the state.
 pub(super) async fn access_token(account: &Account) -> Result<String, String> {
-    let valid_for = account.expires_at - unix_ms() as i64;
+    let valid_for = account.expires_at.saturating_sub(unix_ms() as i64);
     if let Some(token) = &account.access_token
         && valid_for > TOKEN_SKEW_MS
     {
@@ -114,7 +116,9 @@ pub(super) async fn access_token(account: &Account) -> Result<String, String> {
 }
 
 pub(super) fn is_dead_token(error: &str) -> bool {
-    error.contains("invalid_grant") || error.contains("HTTP 400") || error.contains("HTTP 401")
+    error.contains("invalid_grant")
+        || error.contains("unauthorized_client")
+        || (error.contains("HTTP 401") && !error.contains("经代理") && !error.contains("proxy"))
 }
 
 /// Refreshes one account only when it is not already refreshing or switching.

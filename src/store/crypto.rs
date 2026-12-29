@@ -2,13 +2,23 @@
 //! (`CryptProtectData` / `CryptUnprotectData`) on Windows, or a `0600` user key
 //! file on Unix, with transparent one-time migration from legacy v1 payloads.
 
-use std::sync::OnceLock;
+use std::sync::{
+    Arc, Mutex, OnceLock,
+    atomic::{Ordering, compiler_fence},
+};
 
 use base64::Engine as _;
 use ring::{
     aead, hkdf,
     rand::{SecureRandom, SystemRandom},
 };
+
+fn zero_bytes(buf: &mut [u8]) {
+    for byte in buf.iter_mut() {
+        unsafe { std::ptr::write_volatile(byte, 0) };
+    }
+    compiler_fence(Ordering::SeqCst);
+}
 
 pub(super) const STORAGE_KEY: &str = "wonton.state.v1";
 pub(super) const ENCRYPTED_PREFIX_V2: &str = "wonton:enc:v2:";
@@ -149,27 +159,31 @@ struct SessionCipher {
 }
 
 #[cfg(windows)]
-fn session_cipher() -> Option<&'static SessionCipher> {
-    static CIPHER: OnceLock<Option<SessionCipher>> = OnceLock::new();
-    CIPHER
-        .get_or_init(|| {
-            let rng = SystemRandom::new();
-            let mut key_bytes = [0u8; 32];
-            rng.fill(&mut key_bytes).ok()?;
-            let wrapped_dek = match dpapi::protect(&key_bytes, DPAPI_ENTROPY) {
-                Ok(blob) => blob,
-                Err(err) => {
-                    log::error!("DPAPI 加密主密钥失败：{err}");
-                    key_bytes.fill(0);
-                    return None;
-                }
-            };
-            let unbound = aead::UnboundKey::new(&aead::AES_256_GCM, &key_bytes).ok();
-            key_bytes.fill(0);
-            let key = aead::LessSafeKey::new(unbound?);
-            Some(SessionCipher { key, wrapped_dek })
-        })
-        .as_ref()
+fn session_cipher() -> Option<Arc<SessionCipher>> {
+    static CIPHER: Mutex<Option<Arc<SessionCipher>>> = Mutex::new(None);
+    let mut guard = CIPHER.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(cached) = guard.as_ref() {
+        return Some(Arc::clone(cached));
+    }
+    let rng = SystemRandom::new();
+    let mut key_bytes = [0u8; 32];
+    if rng.fill(&mut key_bytes).is_err() {
+        return None;
+    }
+    let wrapped_dek = match dpapi::protect(&key_bytes, DPAPI_ENTROPY) {
+        Ok(blob) => blob,
+        Err(err) => {
+            log::error!("DPAPI 加密主密钥失败：{err}");
+            zero_bytes(&mut key_bytes);
+            return None;
+        }
+    };
+    let unbound = aead::UnboundKey::new(&aead::AES_256_GCM, &key_bytes).ok();
+    zero_bytes(&mut key_bytes);
+    let key = aead::LessSafeKey::new(unbound?);
+    let cipher = Arc::new(SessionCipher { key, wrapped_dek });
+    *guard = Some(Arc::clone(&cipher));
+    Some(cipher)
 }
 
 #[cfg(not(windows))]
@@ -191,65 +205,81 @@ fn non_windows_key_path() -> Option<std::path::PathBuf> {
 
 #[cfg(not(windows))]
 fn load_or_create_non_windows_key() -> Option<[u8; 32]> {
-    if let Some(path) = non_windows_key_path() {
-        if let Ok(bytes) = std::fs::read(&path)
-            && bytes.len() == 32
-        {
+    let path = non_windows_key_path()?;
+    match std::fs::read(&path) {
+        Ok(bytes) if bytes.len() == 32 => {
             let mut out = [0u8; 32];
             out.copy_from_slice(&bytes);
             return Some(out);
         }
-        if let Some(parent) = path.parent()
-            && std::fs::create_dir_all(parent).is_ok()
-        {
-            let mut generated = [0u8; 32];
-            if SystemRandom::new().fill(&mut generated).is_ok() {
-                #[cfg(unix)]
-                {
-                    use std::io::Write;
-                    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-                    let _ =
-                        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
-                    if let Ok(mut file) = std::fs::OpenOptions::new()
-                        .write(true)
-                        .create(true)
-                        .truncate(true)
-                        .mode(0o600)
-                        .open(&path)
-                        && file.write_all(&generated).is_ok()
-                    {
-                        let _ =
-                            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-                        return Some(generated);
-                    }
-                }
-                #[cfg(not(unix))]
-                if std::fs::write(&path, generated).is_ok() {
-                    return Some(generated);
-                }
-            }
+        Ok(bytes) => {
+            log::error!(
+                "主密钥文件 {} 长度无效（{} 字节）",
+                path.display(),
+                bytes.len()
+            );
+            return None;
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            log::error!("读取主密钥文件 {} 失败：{err}", path.display());
+            return None;
         }
     }
-    let mut ephemeral = [0u8; 32];
-    SystemRandom::new().fill(&mut ephemeral).ok()?;
-    Some(ephemeral)
+    let parent = path.parent()?;
+    if let Err(err) = std::fs::create_dir_all(parent) {
+        log::error!("创建主密钥目录 {} 失败：{err}", parent.display());
+        return None;
+    }
+    let mut generated = [0u8; 32];
+    if SystemRandom::new().fill(&mut generated).is_err() {
+        return None;
+    }
+    let tmp_path = parent.join(format!("master.key.tmp.{}", std::process::id()));
+    let write_res = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        #[cfg(unix)]
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        #[cfg(unix)]
+        let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        opts.mode(0o600);
+        let mut file = opts.open(&tmp_path)?;
+        file.write_all(&generated)?;
+        file.sync_all()?;
+        #[cfg(unix)]
+        let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600));
+        std::fs::rename(&tmp_path, &path)?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        zero_bytes(&mut generated);
+        log::error!("原子写入主密钥文件 {} 失败：{err}", path.display());
+        return None;
+    }
+    Some(generated)
 }
 
 #[cfg(not(windows))]
-fn session_cipher() -> Option<&'static SessionCipher> {
-    static CIPHER: OnceLock<Option<SessionCipher>> = OnceLock::new();
-    CIPHER
-        .get_or_init(|| {
-            let mut key_bytes = load_or_create_non_windows_key()?;
-            let unbound = aead::UnboundKey::new(&aead::AES_256_GCM, &key_bytes).ok();
-            key_bytes.fill(0);
-            let key = aead::LessSafeKey::new(unbound?);
-            Some(SessionCipher {
-                key,
-                wrapped_dek: Vec::new(),
-            })
-        })
-        .as_ref()
+fn session_cipher() -> Option<Arc<SessionCipher>> {
+    static CIPHER: Mutex<Option<Arc<SessionCipher>>> = Mutex::new(None);
+    let mut guard = CIPHER.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(cached) = guard.as_ref() {
+        return Some(Arc::clone(cached));
+    }
+    let mut key_bytes = load_or_create_non_windows_key()?;
+    let unbound = aead::UnboundKey::new(&aead::AES_256_GCM, &key_bytes).ok();
+    zero_bytes(&mut key_bytes);
+    let key = aead::LessSafeKey::new(unbound?);
+    let cipher = Arc::new(SessionCipher {
+        key,
+        wrapped_dek: Vec::new(),
+    });
+    *guard = Some(Arc::clone(&cipher));
+    Some(cipher)
 }
 
 fn legacy_v1_key() -> Option<&'static aead::LessSafeKey> {
@@ -262,7 +292,7 @@ fn legacy_v1_key() -> Option<&'static aead::LessSafeKey> {
         let mut key_bytes = [0u8; 32];
         okm.fill(&mut key_bytes).ok()?;
         let unbound = aead::UnboundKey::new(&aead::AES_256_GCM, &key_bytes).ok()?;
-        key_bytes.fill(0);
+        zero_bytes(&mut key_bytes);
         Some(aead::LessSafeKey::new(unbound))
     })
     .as_ref()
@@ -336,21 +366,23 @@ fn decode_v2(encoded: &str) -> Option<String> {
         }
         let mut dek_bytes = dpapi::unprotect(&payload[2..dek_end], DPAPI_ENTROPY).ok()?;
         if dek_bytes.len() != 32 {
-            dek_bytes.fill(0);
+            zero_bytes(&mut dek_bytes);
             return None;
         }
         let unbound = aead::UnboundKey::new(&aead::AES_256_GCM, &dek_bytes).ok();
-        dek_bytes.fill(0);
+        zero_bytes(&mut dek_bytes);
         aead::LessSafeKey::new(unbound?)
     };
 
     #[cfg(not(windows))]
-    let key_ref = {
+    let non_win_cipher = {
         if wrapped_len != 0 {
             return None;
         }
-        &session_cipher()?.key
+        session_cipher()?
     };
+    #[cfg(not(windows))]
+    let key_ref = &non_win_cipher.key;
     #[cfg(windows)]
     let key_ref = &local_key;
 

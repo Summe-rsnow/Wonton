@@ -64,7 +64,11 @@ pub fn parse_rfc3339(text: &str) -> Option<i64> {
     let year: i64 = date_parts.next()?.parse().ok()?;
     let month: i64 = date_parts.next()?.parse().ok()?;
     let day: i64 = date_parts.next()?.parse().ok()?;
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+    if !(1..=9999).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let days = days_from_civil(year, month, day);
+    if civil_from_days(days) != (year, month, day) {
         return None;
     }
 
@@ -75,9 +79,19 @@ pub fn parse_rfc3339(text: &str) -> Option<i64> {
                 Some(at) => {
                     let sign = if rest.as_bytes()[at] == b'-' { -1 } else { 1 };
                     let offset = &rest[at + 1..];
-                    let (hours, minutes) = offset.split_once(':')?;
-                    let hours: i64 = hours.parse().ok()?;
-                    let minutes: i64 = minutes.parse().ok()?;
+                    let (hours_str, minutes_str) = offset.split_once(':')?;
+                    if !hours_str.bytes().all(|b| b.is_ascii_digit())
+                        || !minutes_str.bytes().all(|b| b.is_ascii_digit())
+                        || hours_str.is_empty()
+                        || minutes_str.is_empty()
+                    {
+                        return None;
+                    }
+                    let hours: i64 = hours_str.parse().ok()?;
+                    let minutes: i64 = minutes_str.parse().ok()?;
+                    if hours > 23 || minutes > 59 {
+                        return None;
+                    }
                     (&rest[..at], sign * (hours * 60 + minutes))
                 }
                 None => (rest, 0),
@@ -92,15 +106,16 @@ pub fn parse_rfc3339(text: &str) -> Option<i64> {
     let seconds = parts.next().unwrap_or("0");
     let (second, fraction_ms) = match seconds.split_once('.') {
         Some((second, fraction)) => {
-            let mut fraction = fraction.to_owned();
-            fraction.truncate(3);
-            while fraction.len() < 3 {
-                fraction.push('0');
+            if fraction.is_empty() || !fraction.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
             }
-            (
-                second.parse::<i64>().ok()?,
-                fraction.parse::<i64>().unwrap_or(0),
-            )
+            let bytes = fraction.as_bytes();
+            let mut ms: i64 = 0;
+            for idx in 0..3 {
+                let digit = bytes.get(idx).map(|&b| i64::from(b - b'0')).unwrap_or(0);
+                ms = ms * 10 + digit;
+            }
+            (second.parse::<i64>().ok()?, ms)
         }
         None => (seconds.parse::<i64>().ok()?, 0),
     };
@@ -108,9 +123,13 @@ pub fn parse_rfc3339(text: &str) -> Option<i64> {
         return None;
     }
 
-    let days = days_from_civil(year, month, day);
-    let millis = days * DAY_MS + hour * 3_600_000 + minute * 60_000 + second * 1_000 + fraction_ms
-        - offset_minutes * 60_000;
+    let millis = days
+        .checked_mul(DAY_MS)?
+        .checked_add(hour.checked_mul(3_600_000)?)?
+        .checked_add(minute.checked_mul(60_000)?)?
+        .checked_add(second.checked_mul(1_000)?)?
+        .checked_add(fraction_ms)?
+        .checked_sub(offset_minutes.checked_mul(60_000)?)?;
     Some(millis)
 }
 
@@ -165,8 +184,8 @@ pub fn reset_label(reset: Option<&str>, now_ms: i64) -> String {
 pub fn age_label(fetched_at: Option<i64>, now_ms: i64) -> String {
     match fetched_at {
         None => "未刷新".to_owned(),
-        Some(at) if now_ms - at < 60_000 => "刚刚".to_owned(),
-        Some(at) => format!("{}前", duration_label(now_ms - at)),
+        Some(at) if now_ms.saturating_sub(at) < 60_000 => "刚刚".to_owned(),
+        Some(at) => format!("{}前", duration_label(now_ms.saturating_sub(at))),
     }
 }
 
@@ -190,6 +209,13 @@ mod tests {
         assert_eq!(parse_rfc3339(""), None);
         assert_eq!(parse_rfc3339("2026-11-14"), None);
         assert_eq!(parse_rfc3339("not a time"), None);
+        assert_eq!(parse_rfc3339("2026-11-14T12:00:00.ééZ"), None);
+        assert_eq!(parse_rfc3339("2026-11-14T12:00:00.12aZ"), None);
+        assert_eq!(parse_rfc3339("2026-11-14T12:00:00.Z"), None);
+        assert_eq!(parse_rfc3339("2026-02-31T12:00:00Z"), None);
+        assert_eq!(parse_rfc3339("2026-11-14T12:00:00+999999999:00"), None);
+        assert_eq!(parse_rfc3339("2026-11-14T12:00:00+25:00"), None);
+        assert_eq!(parse_rfc3339("99999-11-14T12:00:00Z"), None);
     }
 
     #[test]

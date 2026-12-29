@@ -116,9 +116,23 @@ pub(super) fn has_unsafe_shell_metachars(text: &str) -> bool {
         .any(|ch| matches!(ch, '&' | '|' | '<' | '>' | '^' | '%' | '\0' | '\r' | '\n'))
 }
 
+pub(super) fn is_batch_script(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"))
+}
+
 pub(super) fn validate_launch_arg(arg: &str) -> Result<(), String> {
     if has_unsafe_shell_metachars(arg) {
         return Err("启动参数包含不安全的命令行特殊字符（& | < > ^ %）".to_owned());
+    }
+    Ok(())
+}
+
+pub(super) fn validate_cmd_arg(arg: &str) -> Result<(), String> {
+    validate_launch_arg(arg)?;
+    if arg.chars().any(|ch| matches!(ch, '!' | '"' | '(' | ')')) {
+        return Err("批处理 CLI（.cmd/.bat）启动参数不允许包含 ! \" ( ) 字符".to_owned());
     }
     Ok(())
 }
@@ -228,10 +242,42 @@ impl Default for ProxyConfig {
     }
 }
 
+fn is_valid_hostname(host: &str) -> bool {
+    if host.is_empty() || host.len() > 253 {
+        return false;
+    }
+    host.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    })
+}
+
 impl ProxyConfig {
-    /// `http://127.0.0.1:7890`.
+    /// `http://127.0.0.1:7890` (brackets raw IPv6 literals if constructed directly).
     pub fn url(&self) -> String {
-        format!("http://{}:{}", self.host, self.port)
+        if self.host.parse::<std::net::Ipv6Addr>().is_ok() {
+            format!("http://[{}]:{}", self.host, self.port)
+        } else {
+            format!("http://{}:{}", self.host, self.port)
+        }
+    }
+
+    /// URL suitable for UI notices and error messages, redacting any `userinfo@` prefix.
+    pub fn display_url(&self) -> String {
+        let host = match self.host.rsplit_once('@') {
+            Some((_, after)) => format!("***@{after}"),
+            None => self.host.clone(),
+        };
+        if host.parse::<std::net::Ipv6Addr>().is_ok() {
+            format!("http://[{host}]:{}", self.port)
+        } else {
+            format!("http://{host}:{}", self.port)
+        }
     }
 
     /// Validates the proxy endpoint itself (used by the test button and when enabled).
@@ -242,8 +288,33 @@ impl ProxyConfig {
         if self.host.trim().is_empty() {
             return Err("请填写主机地址".to_owned());
         }
-        if self.host.contains(char::is_whitespace) {
-            return Err("主机地址不能包含空格".to_owned());
+        if self
+            .host
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+        {
+            return Err("主机地址不能包含空格或控制字符".to_owned());
+        }
+        if self
+            .host
+            .chars()
+            .any(|ch| matches!(ch, '@' | '/' | '?' | '#' | '\\'))
+        {
+            return Err("主机地址不能包含 @ / ? # \\ 等字符".to_owned());
+        }
+        let host_ok = if let Some(inner) = self
+            .host
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+        {
+            inner.parse::<std::net::Ipv6Addr>().is_ok()
+        } else if self.host.contains(':') {
+            return Err("主机地址不能包含端口；IPv6 请使用方括号包裹，例如 [::1]".to_owned());
+        } else {
+            self.host.parse::<std::net::Ipv4Addr>().is_ok() || is_valid_hostname(&self.host)
+        };
+        if !host_ok {
+            return Err("主机地址格式无效".to_owned());
         }
         if self.port == 0 {
             return Err("端口须在 1–65535 之间".to_owned());

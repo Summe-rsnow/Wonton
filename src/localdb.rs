@@ -214,6 +214,94 @@ fn remove_unified_topic_entry(topic_blob: &[u8], target_key: &str) -> Result<Vec
     Ok(kept)
 }
 
+const VSCDB_SIDECARS: [&str; 2] = ["-wal", "-shm"];
+
+fn sidecar_path(db_path: &Path, suffix: &str) -> PathBuf {
+    let mut path = db_path.as_os_str().to_os_string();
+    path.push(suffix);
+    PathBuf::from(path)
+}
+
+fn backup_file_path(path: &Path) -> PathBuf {
+    sidecar_path(path, ".backup")
+}
+
+/// Copies `db_path` and any live SQLite `-wal`/`-shm` sidecars to `.backup` siblings.
+pub(crate) fn backup_vscdb(db_path: &Path) -> Result<(), String> {
+    let main_backup = backup_file_path(db_path);
+    std::fs::copy(db_path, &main_backup)
+        .map_err(|e| format!("备份数据库失败（{}）：{e}", main_backup.display()))?;
+    for suffix in VSCDB_SIDECARS {
+        let live = sidecar_path(db_path, suffix);
+        let bak = backup_file_path(&live);
+        if live.is_file() {
+            if let Err(err) = std::fs::copy(&live, &bak) {
+                remove_vscdb_backup(db_path);
+                return Err(format!(
+                    "备份数据库侧车文件失败（{}）：{err}",
+                    bak.display()
+                ));
+            }
+        } else if let Err(err) = std::fs::remove_file(&bak)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            log::warn!("清理过期侧车备份 {} 失败：{err}", bak.display());
+        }
+    }
+    Ok(())
+}
+
+/// Removes plaintext `.backup` copies of `db_path` and its `-wal`/`-shm` sidecars.
+pub(crate) fn remove_vscdb_backup(db_path: &Path) {
+    let mut paths = Vec::with_capacity(1 + VSCDB_SIDECARS.len());
+    paths.push(backup_file_path(db_path));
+    for suffix in VSCDB_SIDECARS {
+        paths.push(backup_file_path(&sidecar_path(db_path, suffix)));
+    }
+    for path in paths {
+        if let Err(err) = std::fs::remove_file(&path)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            log::warn!("清理数据库备份 {} 失败：{err}", path.display());
+        }
+    }
+}
+
+/// Restores `db_path` and its `-wal`/`-shm` sidecars to match the `.backup` snapshot,
+/// removing the `.backup` files once restoration completes.
+pub(crate) fn restore_vscdb_backup(db_path: &Path) {
+    let main_backup = backup_file_path(db_path);
+    if !main_backup.is_file() {
+        return;
+    }
+    if let Err(restore_err) = std::fs::copy(&main_backup, db_path) {
+        log::warn!(
+            "启动失败后回滚数据库 {} 失败：{restore_err}",
+            db_path.display()
+        );
+        return;
+    }
+    let mut all_ok = true;
+    for suffix in VSCDB_SIDECARS {
+        let live = sidecar_path(db_path, suffix);
+        let bak = backup_file_path(&live);
+        if bak.is_file() {
+            if let Err(err) = std::fs::copy(&bak, &live) {
+                log::warn!("回滚数据库侧车文件 {} 失败：{err}", live.display());
+                all_ok = false;
+            }
+        } else if let Err(err) = std::fs::remove_file(&live)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            log::warn!("回滚数据库后清理 {} 失败：{err}", live.display());
+            all_ok = false;
+        }
+    }
+    if all_ok {
+        remove_vscdb_backup(db_path);
+    }
+}
+
 /// Injects `access_token`, `refresh_token` and `email` into Antigravity's `state.vscdb`.
 #[cfg(windows)]
 pub fn inject_credentials(
@@ -226,76 +314,80 @@ pub fn inject_credentials(
     if !db_path.is_file() {
         return Err(format!("数据库不存在：{}", db_path.display()));
     }
-    let backup_path = db_path.with_extension("vscdb.backup");
-    std::fs::copy(db_path, &backup_path)
-        .map_err(|e| format!("备份数据库失败（{}）：{e}", backup_path.display()))?;
+    backup_vscdb(db_path)?;
 
-    let mut connection =
-        rusqlite::Connection::open(db_path).map_err(|e| format!("打开数据库失败：{e}"))?;
-    connection
-        .busy_timeout(std::time::Duration::from_millis(2000))
-        .map_err(|e| format!("设置数据库忙等待失败：{e}"))?;
+    let res = (|| -> Result<(), String> {
+        let mut connection =
+            rusqlite::Connection::open(db_path).map_err(|e| format!("打开数据库失败：{e}"))?;
+        connection
+            .busy_timeout(std::time::Duration::from_millis(2000))
+            .map_err(|e| format!("设置数据库忙等待失败：{e}"))?;
 
-    let tx = connection
-        .transaction()
-        .map_err(|e| format!("开启数据库事务失败：{e}"))?;
+        let tx = connection
+            .transaction()
+            .map_err(|e| format!("开启数据库事务失败：{e}"))?;
 
-    let existing_b64: Option<String> = match tx.query_row(
-        "SELECT value FROM ItemTable WHERE key = ?",
-        [NEW_KEY],
-        |row| row.get(0),
-    ) {
-        Ok(val) => Some(val),
-        Err(rusqlite::Error::QueryReturnedNoRows) => None,
-        Err(error) => return Err(format!("读取 oauthToken 记录失败：{error}")),
-    };
-    let existing_blob = existing_b64
-        .as_deref()
-        .and_then(|b64| {
-            base64::engine::general_purpose::STANDARD
-                .decode(b64.trim())
-                .ok()
-        })
-        .unwrap_or_default();
+        let existing_b64: Option<String> = match tx.query_row(
+            "SELECT value FROM ItemTable WHERE key = ?",
+            [NEW_KEY],
+            |row| row.get(0),
+        ) {
+            Ok(val) => Some(val),
+            Err(rusqlite::Error::QueryReturnedNoRows) => None,
+            Err(error) => return Err(format!("读取 oauthToken 记录失败：{error}")),
+        };
+        let mut topic = match existing_b64.as_deref() {
+            Some(b64) if !b64.trim().is_empty() => {
+                let existing_blob = base64::engine::general_purpose::STANDARD
+                    .decode(b64.trim())
+                    .map_err(|e| format!("解析现有 oauthToken base64 失败：{e}"))?;
+                remove_unified_topic_entry(&existing_blob, NEW_SENTINEL)
+                    .map_err(|e| format!("解析现有 oauthToken protobuf 失败：{e}"))?
+            }
+            _ => Vec::new(),
+        };
 
-    let oauth_info = encode_oauth_info(access_token, refresh_token, expiry_secs);
-    let mut topic = remove_unified_topic_entry(&existing_blob, NEW_SENTINEL).unwrap_or_default();
-    topic.extend(encode_unified_topic_entry(NEW_SENTINEL, &oauth_info));
-    let topic_b64 = base64::engine::general_purpose::STANDARD.encode(&topic);
+        let oauth_info = encode_oauth_info(access_token, refresh_token, expiry_secs);
+        topic.extend(encode_unified_topic_entry(NEW_SENTINEL, &oauth_info));
+        let topic_b64 = base64::engine::general_purpose::STANDARD.encode(&topic);
 
-    tx.execute(
-        "INSERT OR REPLACE INTO ItemTable (key, value) VALUES (?, ?)",
-        [NEW_KEY, &topic_b64],
-    )
-    .map_err(|e| format!("写入 oauthToken 失败：{e}"))?;
+        tx.execute(
+            "INSERT OR REPLACE INTO ItemTable (key, value) VALUES (?, ?)",
+            [NEW_KEY, &topic_b64],
+        )
+        .map_err(|e| format!("写入 oauthToken 失败：{e}"))?;
 
-    let mut status_payload = encode_string_field(3, email);
-    status_payload.extend(encode_string_field(7, email));
-    let status_b64 = base64::engine::general_purpose::STANDARD.encode(encode_unified_topic_entry(
-        USER_STATUS_SENTINEL,
-        &status_payload,
-    ));
-    tx.execute(
-        "INSERT OR REPLACE INTO ItemTable (key, value) VALUES (?, ?)",
-        [USER_STATUS_KEY, &status_b64],
-    )
-    .map_err(|e| format!("写入 userStatus 失败：{e}"))?;
+        let mut status_payload = encode_string_field(3, email);
+        status_payload.extend(encode_string_field(7, email));
+        let status_b64 = base64::engine::general_purpose::STANDARD.encode(
+            encode_unified_topic_entry(USER_STATUS_SENTINEL, &status_payload),
+        );
+        tx.execute(
+            "INSERT OR REPLACE INTO ItemTable (key, value) VALUES (?, ?)",
+            [USER_STATUS_KEY, &status_b64],
+        )
+        .map_err(|e| format!("写入 userStatus 失败：{e}"))?;
 
-    tx.execute(
-        "INSERT OR REPLACE INTO ItemTable (key, value) VALUES (?, ?)",
-        ["antigravityOnboarding", "true"],
-    )
-    .map_err(|e| format!("写入 onboarding 状态失败：{e}"))?;
+        tx.execute(
+            "INSERT OR REPLACE INTO ItemTable (key, value) VALUES (?, ?)",
+            ["antigravityOnboarding", "true"],
+        )
+        .map_err(|e| format!("写入 onboarding 状态失败：{e}"))?;
 
-    tx.execute(
-        "DELETE FROM ItemTable WHERE key = ?",
-        ["jetskiStateSync.agentManagerInitState"],
-    )
-    .map_err(|e| format!("清理 agentManagerInitState 失败：{e}"))?;
+        tx.execute(
+            "DELETE FROM ItemTable WHERE key = ?",
+            ["jetskiStateSync.agentManagerInitState"],
+        )
+        .map_err(|e| format!("清理 agentManagerInitState 失败：{e}"))?;
 
-    tx.commit()
-        .map_err(|e| format!("提交数据库事务失败：{e}"))?;
-    Ok(())
+        tx.commit()
+            .map_err(|e| format!("提交数据库事务失败：{e}"))?;
+        Ok(())
+    })();
+    if res.is_err() {
+        remove_vscdb_backup(db_path);
+    }
+    res
 }
 
 #[cfg(not(windows))]
@@ -471,5 +563,46 @@ mod tests {
 
         // Wire type 5 (32-bit) with fewer than 4 bytes remaining.
         assert!(collect_fields(&[0x0d, 1, 2], 1).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn inject_credentials_rejects_corrupt_existing_entry_and_cleans_backup() {
+        let dir = std::env::temp_dir().join(format!("wonton_corrupt_db_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("state.vscdb");
+        {
+            let conn = rusqlite::Connection::open(&db_path).expect("create db");
+            conn.execute(
+                "CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT)",
+                [],
+            )
+            .expect("table");
+            conn.execute(
+                "INSERT INTO ItemTable (key, value) VALUES (?, ?)",
+                [NEW_KEY, "!!!not-base64!!!"],
+            )
+            .expect("insert corrupt");
+        }
+
+        let err = inject_credentials(&db_path, "u@test", "access", "1//ref", 1_800_000_000)
+            .expect_err("corrupt oauthToken must error instead of wiping siblings");
+        assert!(err.contains("base64"), "unexpected error: {err}");
+        assert!(
+            !backup_file_path(&db_path).exists(),
+            "plaintext backup must be removed on failed injection"
+        );
+        let conn = rusqlite::Connection::open(&db_path).expect("reopen");
+        let saved: String = conn
+            .query_row(
+                "SELECT value FROM ItemTable WHERE key = ?",
+                [NEW_KEY],
+                |r| r.get(0),
+            )
+            .expect("row intact");
+        assert_eq!(saved, "!!!not-base64!!!");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

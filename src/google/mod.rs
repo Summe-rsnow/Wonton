@@ -13,9 +13,11 @@ mod tests;
 use serde::{Deserialize, Serialize};
 
 pub use http::{quota, test_proxy};
+#[cfg(test)]
+pub use oauth::auth_url;
 pub use oauth::{
-    auth_url, callback_query, email, exchange_code, format_export_json, parse_import_entries,
-    parse_tokens, refresh, refresh_with_rate_retry,
+    auth_url_with_pkce, callback_query, email, exchange_code_with_pkce, format_export_json,
+    generate_pkce_pair, parse_import_entries, parse_tokens, refresh, refresh_with_rate_retry,
 };
 pub(crate) use quota_summary::same_quota_bucket;
 pub use quota_summary::summarize_quotas;
