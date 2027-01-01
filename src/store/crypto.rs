@@ -235,27 +235,12 @@ fn load_or_create_non_windows_key() -> Option<[u8; 32]> {
     if SystemRandom::new().fill(&mut generated).is_err() {
         return None;
     }
-    let tmp_path = parent.join(format!("master.key.tmp.{}", std::process::id()));
-    let write_res = (|| -> std::io::Result<()> {
-        use std::io::Write;
-        #[cfg(unix)]
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        #[cfg(unix)]
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        opts.mode(0o600);
-        let mut file = opts.open(&tmp_path)?;
-        file.write_all(&generated)?;
-        file.sync_all()?;
-        #[cfg(unix)]
-        let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600));
-        std::fs::rename(&tmp_path, &path)?;
-        Ok(())
-    })();
-    if let Err(err) = write_res {
-        let _ = std::fs::remove_file(&tmp_path);
+    }
+    if let Err(err) = bento::fs::write_bytes_atomic_with_mode(&path, &generated, Some(0o600)) {
         zero_bytes(&mut generated);
         log::error!("原子写入主密钥文件 {} 失败：{err}", path.display());
         return None;
