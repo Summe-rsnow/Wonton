@@ -233,20 +233,18 @@ mod win_cred {
     const ERROR_NOT_FOUND: i32 = 1168;
 
     #[repr(C)]
-    #[allow(clippy::upper_case_acronyms)]
-    struct FILETIME {
+    struct FileTime {
         dw_low_date_time: u32,
         dw_high_date_time: u32,
     }
 
     #[repr(C)]
-    #[allow(clippy::upper_case_acronyms)]
-    struct CREDENTIALW {
+    struct CredentialW {
         flags: u32,
         cred_type: u32,
         target_name: *const u16,
         comment: *const u16,
-        last_written: FILETIME,
+        last_written: FileTime,
         credential_blob_size: u32,
         credential_blob: *const u8,
         persist: u32,
@@ -262,10 +260,10 @@ mod win_cred {
             target_name: *const u16,
             type_: u32,
             flags: u32,
-            credential: *mut *mut CREDENTIALW,
+            credential: *mut *mut CredentialW,
         ) -> i32;
         fn CredFree(buffer: *mut std::ffi::c_void);
-        fn CredWriteW(credential: *const CREDENTIALW, flags: u32) -> i32;
+        fn CredWriteW(credential: *const CredentialW, flags: u32) -> i32;
         fn CredDeleteW(target_name: *const u16, type_: u32, flags: u32) -> i32;
     }
 
@@ -290,7 +288,7 @@ mod win_cred {
 
     pub(super) fn read(target: &'static str) -> Result<Option<KeyringEntrySnapshot>, String> {
         let target_wide = encode_wide(target);
-        let mut cred_ptr: *mut CREDENTIALW = ptr::null_mut();
+        let mut cred_ptr: *mut CredentialW = ptr::null_mut();
         unsafe {
             if CredReadW(target_wide.as_ptr(), CRED_TYPE_GENERIC, 0, &mut cred_ptr) == 0 {
                 let err = std::io::Error::last_os_error();
@@ -334,12 +332,12 @@ mod win_cred {
         let target_wide = encode_wide(target);
         let user_wide = encode_wide(user_name);
 
-        let cred = CREDENTIALW {
+        let cred = CredentialW {
             flags: 0,
             cred_type: CRED_TYPE_GENERIC,
             target_name: target_wide.as_ptr(),
             comment: ptr::null(),
-            last_written: FILETIME {
+            last_written: FileTime {
                 dw_low_date_time: 0,
                 dw_high_date_time: 0,
             },

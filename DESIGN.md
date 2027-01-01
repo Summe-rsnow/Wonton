@@ -3,7 +3,7 @@
 A single-window desktop tool for Antigravity accounts: add accounts, read their
 model quotas, and start Antigravity behind a process-scoped HTTP proxy.
 
-> **Wonton `v1.7.0` Status (`Bento v2.0.0` + `NSH 0.9.0`)**: Bento 2.0 semantic roles, Motion 2.0 (`I`/`P`/`H`/`G`/`S`/`O`/`L`/`D`/`B`,
+> **Wonton `v1.10.0` Status (`NSH 0.12.0 · Bento v2.4.0 · Wonton v1.10.0`)**: Bento 2.x semantic roles, Motion 2.1 (`I`/`P`/`H`/`G`/`S`/`O`/`L`/`D`/`B`,
 > reactive `bento::motion::is_reduced_motion()`), Desktop Keymap (`wonton.keymap.v1`),
 > `SettingsDialog` rebind/conflict/reset UI, fixed-width `.tabular_nums()` quota slots,
 > and §06 drag-reorder during live refresh are implemented and verified via
