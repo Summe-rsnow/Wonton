@@ -213,6 +213,10 @@ pub fn parse_quota_summary(body: &str) -> Vec<SummaryGroup> {
                 .and_then(Value::as_array)?
                 .iter()
                 .filter_map(|bucket| {
+                    let disabled = bucket
+                        .get("disabled")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
                     let reset_time = bucket
                         .get("resetTime")
                         .and_then(Value::as_str)
@@ -220,11 +224,12 @@ pub fn parse_quota_summary(body: &str) -> Vec<SummaryGroup> {
                         .filter(|s| !s.is_empty())
                         .map(str::to_owned);
                     // Proto3 JSON omits 0.0 floats when exhausted; treat absent fraction with a
-                    // reset timestamp as 0.0 so exhausted buckets never vanish.
+                    // reset timestamp or `disabled: true` as 0.0 so exhausted/locked buckets
+                    // never vanish.
                     let fraction = bucket
                         .get("remainingFraction")
                         .and_then(Value::as_f64)
-                        .or_else(|| reset_time.as_ref().map(|_| 0.0))?
+                        .or_else(|| (reset_time.is_some() || disabled).then_some(0.0))?
                         as f32;
                     Some(SummaryBucket {
                         bucket_id: bucket
@@ -249,6 +254,7 @@ pub fn parse_quota_summary(body: &str) -> Vec<SummaryGroup> {
                             .to_owned(),
                         remaining_fraction: fraction.clamp(0.0, 1.0),
                         reset_time,
+                        disabled,
                     })
                 })
                 .collect::<Vec<_>>();

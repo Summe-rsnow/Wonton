@@ -8,13 +8,14 @@ use nsh_core::prelude::*;
 use super::AccountQuotaSnapshot;
 use super::oauth::USER_AGENT;
 use super::quota_parse::{parse_code_assist, parse_quota_summary};
-use super::quota_summary::build_account_quotas;
+use super::quota_summary::{build_account_quotas, merge_summary_groups, summary_is_incomplete};
 use crate::launch::ProxyConfig;
 
+const PROD_QUOTA_HOST: &str = "https://cloudcode-pa.googleapis.com";
 const QUOTA_HOSTS: [&str; 3] = [
     "https://daily-cloudcode-pa.googleapis.com",
     "https://daily-cloudcode-pa.sandbox.googleapis.com",
-    "https://cloudcode-pa.googleapis.com",
+    PROD_QUOTA_HOST,
 ];
 
 /// Official Antigravity Hub egress User-Agent required by Google Cloud Code
@@ -60,13 +61,44 @@ fn is_retryable_ureq_error(error: &ureq::Error) -> bool {
     }
 }
 
-/// Calls a Cloud Code internal endpoint synchronously in `QUOTA_HOSTS` order.
-fn post_cloudcode_sync(
+fn post_cloudcode_host(
+    host: &str,
+    path: &str,
+    headers: &[(String, String)],
+    body: &str,
+    proxy: &ProxyConfig,
+) -> Result<String, String> {
+    let url = format!("{host}{path}");
+    let mut last_error = String::new();
+    for attempt in 0..2 {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(120));
+        }
+        let (status, text) = request("POST", &url, headers, Some(body), proxy)?;
+        if !(200..300).contains(&status) {
+            last_error = format!("HTTP {status}");
+            if attempt == 0 && status >= 500 {
+                continue;
+            }
+            return Err(last_error);
+        }
+        return Ok(text);
+    }
+    Err(if last_error.is_empty() {
+        "额度接口全部失败".to_owned()
+    } else {
+        last_error
+    })
+}
+
+/// Calls a Cloud Code internal endpoint synchronously in `QUOTA_HOSTS` order,
+/// returning the responding host alongside the body.
+fn post_cloudcode_sync_with_host(
     path: &str,
     access_token: &str,
     body: &str,
     proxy: &ProxyConfig,
-) -> Result<String, String> {
+) -> Result<(&'static str, String), String> {
     let headers = [
         ("Authorization".to_owned(), format!("Bearer {access_token}")),
         ("Content-Type".to_owned(), "application/json".to_owned()),
@@ -74,26 +106,9 @@ fn post_cloudcode_sync(
     ];
     let mut last_error = String::new();
     for host in QUOTA_HOSTS {
-        let url = format!("{host}{path}");
-        for attempt in 0..2 {
-            if attempt > 0 {
-                std::thread::sleep(Duration::from_millis(120));
-            }
-            let (status, text) = match request("POST", &url, &headers, Some(body), proxy) {
-                Ok(response) => response,
-                Err(error) => {
-                    last_error = error;
-                    break;
-                }
-            };
-            if !(200..300).contains(&status) {
-                last_error = format!("HTTP {status}");
-                if attempt == 0 && status >= 500 {
-                    continue;
-                }
-                break;
-            }
-            return Ok(text);
+        match post_cloudcode_host(host, path, &headers, body, proxy) {
+            Ok(text) => return Ok((host, text)),
+            Err(error) => last_error = error,
         }
     }
     Err(if last_error.is_empty() {
@@ -101,6 +116,16 @@ fn post_cloudcode_sync(
     } else {
         last_error
     })
+}
+
+/// Calls a Cloud Code internal endpoint synchronously in `QUOTA_HOSTS` order.
+fn post_cloudcode_sync(
+    path: &str,
+    access_token: &str,
+    body: &str,
+    proxy: &ProxyConfig,
+) -> Result<String, String> {
+    post_cloudcode_sync_with_host(path, access_token, body, proxy).map(|(_, text)| text)
 }
 
 /// Fetches the account's tier (`loadCodeAssist`), grouped summary
@@ -126,7 +151,7 @@ pub async fn quota(access_token: &str, proxy: ProxyConfig) -> Result<AccountQuot
         // Run grouped summary and available-models queries concurrently once project_id is known.
         let (summary_res, models_res) = std::thread::scope(|scope| {
             let summary_handle = scope.spawn(|| {
-                post_cloudcode_sync(
+                post_cloudcode_sync_with_host(
                     "/v1internal:retrieveUserQuotaSummary",
                     &token,
                     &summary_payload,
@@ -146,10 +171,16 @@ pub async fn quota(access_token: &str, proxy: ProxyConfig) -> Result<AccountQuot
             (summary_res, models_res)
         });
 
+        let mut summary_host: Option<&'static str> = None;
         let mut summary_groups = match summary_res {
-            Ok(text) => {
+            Ok((host, text)) => {
                 let parsed = parse_quota_summary(&text);
-                (!parsed.is_empty()).then_some(parsed)
+                if !parsed.is_empty() {
+                    summary_host = Some(host);
+                    Some(parsed)
+                } else {
+                    None
+                }
             }
             Err(error) => {
                 log::warn!("retrieveUserQuotaSummary initial attempt failed: {error}");
@@ -158,15 +189,16 @@ pub async fn quota(access_token: &str, proxy: ProxyConfig) -> Result<AccountQuot
         };
         if summary_groups.is_none() {
             std::thread::sleep(Duration::from_millis(150));
-            match post_cloudcode_sync(
+            match post_cloudcode_sync_with_host(
                 "/v1internal:retrieveUserQuotaSummary",
                 &token,
                 &summary_payload,
                 &proxy,
             ) {
-                Ok(text) => {
+                Ok((host, text)) => {
                     let parsed = parse_quota_summary(&text);
                     if !parsed.is_empty() {
+                        summary_host = Some(host);
                         summary_groups = Some(parsed);
                     }
                 }
@@ -176,6 +208,44 @@ pub async fn quota(access_token: &str, proxy: ProxyConfig) -> Result<AccountQuot
             }
         }
         let models_body = models_res?;
+
+        // `daily-cloudcode-pa` can return HTTP 200 with a partial `groups` array
+        // (e.g. missing Gemini or missing a `weekly` bucket). Fill gaps from prod
+        // without adding an extra request on healthy complete responses.
+        if let Some(groups) = summary_groups.take() {
+            let merged = if summary_host != Some(PROD_QUOTA_HOST)
+                && summary_is_incomplete(&groups, &models_body, detected_tier)
+            {
+                let headers = [
+                    ("Authorization".to_owned(), format!("Bearer {token}")),
+                    ("Content-Type".to_owned(), "application/json".to_owned()),
+                    ("User-Agent".to_owned(), HUB_USER_AGENT.to_owned()),
+                ];
+                match post_cloudcode_host(
+                    PROD_QUOTA_HOST,
+                    "/v1internal:retrieveUserQuotaSummary",
+                    &headers,
+                    &summary_payload,
+                    &proxy,
+                ) {
+                    Ok(text) => {
+                        let fallback = parse_quota_summary(&text);
+                        if fallback.is_empty() {
+                            groups
+                        } else {
+                            merge_summary_groups(groups, fallback)
+                        }
+                    }
+                    Err(error) => {
+                        log::warn!("retrieveUserQuotaSummary prod backfill failed: {error}");
+                        groups
+                    }
+                }
+            } else {
+                groups
+            };
+            summary_groups = Some(merged);
+        }
 
         build_account_quotas(&models_body, summary_groups.as_deref(), detected_tier)
     })

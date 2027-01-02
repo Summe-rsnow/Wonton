@@ -6,7 +6,7 @@ use super::{AccountQuotaSnapshot, AccountTier, ModelQuota, SummaryBucket, Summar
 const FIVE_HOUR_WINDOW_LIMIT_MS: i64 = 6 * 3_600_000;
 
 /// Upstream Antigravity currently maintains three distinct quota pools:
-/// `Gemini`, `Gemini Argon`, and `Claude 5.5 / GPT`.
+/// `Gemini`, `Gemini Argon`, and `Claude / GPT`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum QuotaBucket {
     Gemini,
@@ -102,78 +102,14 @@ fn is_retired_claude(name: &str) -> bool {
     ["4.6", "4-6"].iter().any(|ver| lower.contains(ver))
 }
 
-fn extract_claude_versions(text: &str) -> Vec<(u32, u32)> {
-    let lower = text.trim().to_lowercase();
-    if !(lower.contains("claude")
-        || lower.contains("opus")
-        || lower.contains("sonnet")
-        || lower.contains("haiku")
-        || lower.contains("fable")
-        || lower.contains("mythos"))
-    {
-        return Vec::new();
-    }
-    let mut out = Vec::new();
-    let bytes = lower.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i].is_ascii_digit() {
-            let maj_start = i;
-            while i < bytes.len() && bytes[i].is_ascii_digit() {
-                i += 1;
-            }
-            if i + 1 < bytes.len()
-                && (bytes[i] == b'.' || bytes[i] == b'-')
-                && bytes[i + 1].is_ascii_digit()
-            {
-                let min_start = i + 1;
-                i += 1;
-                while i < bytes.len() && bytes[i].is_ascii_digit() {
-                    i += 1;
-                }
-                if let (Ok(maj), Ok(min)) = (
-                    lower[maj_start..min_start - 1].parse::<u32>(),
-                    lower[min_start..i].parse::<u32>(),
-                ) && (maj >= 5 || (maj == 4 && min > 6))
-                    && min < 20
-                    && !out.contains(&(maj, min))
-                {
-                    out.push((maj, min));
-                }
-            }
-        } else {
-            i += 1;
-        }
-    }
-    out
-}
-
 fn claude_bucket_label<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
-    let mut versions: Vec<(u32, u32)> = Vec::new();
-    let mut has_gpt = false;
-    for name in names {
-        if name.to_lowercase().contains("gpt") {
-            has_gpt = true;
-        }
-        for ver in extract_claude_versions(name) {
-            if !versions.contains(&ver) {
-                versions.push(ver);
-            }
-        }
-    }
-    versions.sort_by(|a, b| b.cmp(a));
-    if versions.is_empty() {
-        return QuotaBucket::ClaudeGpt.default_label().to_owned();
-    }
-    let joined = versions
-        .iter()
-        .map(|(maj, min)| format!("{maj}.{min}"))
-        .collect::<Vec<_>>()
-        .join("&");
-    if has_gpt {
-        format!("Claude {joined} / GPT")
+    if names
+        .into_iter()
+        .any(|name| name.to_lowercase().contains("gpt"))
+    {
+        QuotaBucket::ClaudeGpt.default_label().to_owned()
     } else {
-        format!("Claude {joined}")
+        "Claude".to_owned()
     }
 }
 
@@ -232,7 +168,7 @@ pub(super) fn aggregate_bucket(label: &str, items: &[&ModelQuota]) -> Option<Mod
 }
 
 /// Collapses raw per-variant quotas into the three Antigravity quota pools
-/// (`Gemini`, `Gemini Argon`, and `Claude 5.5 / GPT`).
+/// (`Gemini`, `Gemini Argon`, and `Claude / GPT`).
 pub fn summarize_quotas(models: &[ModelQuota]) -> Vec<ModelQuota> {
     let mut primary: [Vec<&ModelQuota>; 3] = [Vec::new(), Vec::new(), Vec::new()];
     let mut fallback: [Vec<&ModelQuota>; 3] = [Vec::new(), Vec::new(), Vec::new()];
@@ -312,9 +248,160 @@ fn is_third_party_group(group: &SummaryGroup) -> bool {
             .any(|bucket| bucket.bucket_id.to_lowercase().contains("3p"))
 }
 
+fn summary_group_bucket(group: &SummaryGroup) -> QuotaBucket {
+    if is_argon_group(group) {
+        QuotaBucket::Argon
+    } else if is_third_party_group(group) {
+        QuotaBucket::ClaudeGpt
+    } else {
+        QuotaBucket::Gemini
+    }
+}
+
+fn is_5h_bucket(b: &SummaryBucket) -> bool {
+    let win = b.window.to_lowercase();
+    let bid = b.bucket_id.to_lowercase();
+    let dname = b.display_name.to_lowercase();
+    win.contains("5h")
+        || bid.contains("5h")
+        || win.contains("hour")
+        || bid.contains("hour")
+        || dname.contains("5h")
+        || dname.contains("5-hour")
+        || dname.contains("five hour")
+}
+
+fn is_weekly_bucket(b: &SummaryBucket) -> bool {
+    let win = b.window.to_lowercase();
+    let bid = b.bucket_id.to_lowercase();
+    let dname = b.display_name.to_lowercase();
+    win.contains("week")
+        || bid.contains("week")
+        || win.contains("7d")
+        || bid.contains("7d")
+        || dname.contains("week")
+}
+
+/// Checks whether a `retrieveUserQuotaSummary` payload is missing an expected
+/// pool (e.g. partial `daily-cloudcode-pa` response) or missing a 5H/weekly
+/// window on a paid/non-Free pool so transport can merge from `cloudcode-pa`.
+pub(super) fn summary_is_incomplete(
+    groups: &[SummaryGroup],
+    models_body: &str,
+    detected_tier: Option<AccountTier>,
+) -> bool {
+    if groups.is_empty() {
+        return true;
+    }
+    let (expects_gemini, expects_claude) = parse_models_catalog(models_body, true)
+        .map(|catalog| {
+            let mut has_gemini = false;
+            let mut has_claude = false;
+            for item in catalog.items {
+                let Some(bucket) =
+                    classify_bucket(&item.name).or_else(|| classify_bucket(&item.id))
+                else {
+                    continue;
+                };
+                match bucket {
+                    QuotaBucket::Gemini => has_gemini = true,
+                    QuotaBucket::ClaudeGpt => {
+                        if !is_legacy_quota_model(&item.name, bucket)
+                            && !is_legacy_quota_model(&item.id, bucket)
+                        {
+                            has_claude = true;
+                        }
+                    }
+                    QuotaBucket::Argon => {}
+                }
+            }
+            (has_gemini, has_claude)
+        })
+        .unwrap_or((false, false));
+
+    let has_gemini_group = groups
+        .iter()
+        .any(|g| summary_group_bucket(g) == QuotaBucket::Gemini);
+    let has_claude_group = groups
+        .iter()
+        .any(|g| summary_group_bucket(g) == QuotaBucket::ClaudeGpt);
+    if (expects_gemini && !has_gemini_group) || (expects_claude && !has_claude_group) {
+        return true;
+    }
+    if detected_tier != Some(AccountTier::Free) {
+        for pool in [QuotaBucket::Gemini, QuotaBucket::ClaudeGpt] {
+            let mut any_bucket = false;
+            let mut has_5h = false;
+            let mut has_weekly = false;
+            for bucket in groups
+                .iter()
+                .filter(|g| summary_group_bucket(g) == pool)
+                .flat_map(|g| g.buckets.iter())
+            {
+                any_bucket = true;
+                if is_5h_bucket(bucket) {
+                    has_5h = true;
+                }
+                if is_weekly_bucket(bucket) {
+                    has_weekly = true;
+                }
+            }
+            if !any_bucket {
+                continue;
+            }
+            if has_5h && !has_weekly {
+                return true;
+            }
+            if matches!(detected_tier, Some(AccountTier::Pro | AccountTier::Ultra))
+                && !has_5h
+                && has_weekly
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Fills missing groups or window buckets from `secondary` without
+/// overwriting existing `primary` entries.
+pub(super) fn merge_summary_groups(
+    mut primary: Vec<SummaryGroup>,
+    secondary: Vec<SummaryGroup>,
+) -> Vec<SummaryGroup> {
+    for sec_group in secondary {
+        let sec_pool = summary_group_bucket(&sec_group);
+        let Some(pri_group) = primary
+            .iter_mut()
+            .find(|g| summary_group_bucket(g) == sec_pool)
+        else {
+            primary.push(sec_group);
+            continue;
+        };
+        if pri_group.description.is_empty() && !sec_group.description.is_empty() {
+            pri_group.description = sec_group.description;
+        }
+        for sec_bucket in sec_group.buckets {
+            let sec_is_5h = is_5h_bucket(&sec_bucket);
+            let sec_is_weekly = is_weekly_bucket(&sec_bucket);
+            let sec_id = sec_bucket.bucket_id.trim().to_lowercase();
+            let exists = pri_group.buckets.iter().any(|pri| {
+                (sec_is_5h && is_5h_bucket(pri))
+                    || (sec_is_weekly && is_weekly_bucket(pri))
+                    || (!sec_id.is_empty() && pri.bucket_id.trim().to_lowercase() == sec_id)
+            });
+            if !exists {
+                pri_group.buckets.push(sec_bucket);
+            }
+        }
+    }
+    primary
+}
+
 struct GroupWindows {
     five_hour: Option<(f32, Option<String>)>,
     weekly: Option<(f32, Option<String>)>,
+    five_hour_disabled: bool,
 }
 
 pub(super) fn pick_min_window(
@@ -367,41 +454,31 @@ fn pick_group_windows(
         return None;
     }
 
-    let is_5h = |b: &SummaryBucket| {
-        let win = b.window.to_lowercase();
-        let bid = b.bucket_id.to_lowercase();
-        let dname = b.display_name.to_lowercase();
-        win.contains("5h")
-            || bid.contains("5h")
-            || win.contains("hour")
-            || bid.contains("hour")
-            || dname.contains("5h")
-            || dname.contains("5-hour")
-            || dname.contains("five hour")
-    };
-    let is_weekly = |b: &SummaryBucket| {
-        let win = b.window.to_lowercase();
-        let bid = b.bucket_id.to_lowercase();
-        let dname = b.display_name.to_lowercase();
-        win.contains("week")
-            || bid.contains("week")
-            || win.contains("7d")
-            || bid.contains("7d")
-            || dname.contains("week")
-    };
+    let pick_window_buckets =
+        |matcher: &dyn Fn(&SummaryBucket) -> bool| -> (Option<(f32, Option<String>)>, bool) {
+            let mut matched: Vec<&SummaryBucket> = matched_buckets
+                .iter()
+                .copied()
+                .filter(|b| matcher(b))
+                .collect();
+            if matched.is_empty() {
+                return (None, false);
+            }
+            let has_enabled = matched.iter().any(|b| !b.disabled);
+            let all_disabled = !has_enabled;
+            if has_enabled {
+                matched.retain(|b| !b.disabled);
+            }
+            let picked = pick_min_window(
+                matched
+                    .into_iter()
+                    .map(|b| (b.remaining_fraction, b.reset_time.clone())),
+            );
+            (picked, all_disabled)
+        };
 
-    let mut five_hour = pick_min_window(
-        matched_buckets
-            .iter()
-            .filter(|b| is_5h(b))
-            .map(|b| (b.remaining_fraction, b.reset_time.clone())),
-    );
-    let mut weekly = pick_min_window(
-        matched_buckets
-            .iter()
-            .filter(|b| is_weekly(b))
-            .map(|b| (b.remaining_fraction, b.reset_time.clone())),
-    );
+    let (mut five_hour, five_hour_disabled) = pick_window_buckets(&is_5h_bucket);
+    let (mut weekly, _weekly_disabled) = pick_window_buckets(&is_weekly_bucket);
     if five_hour.is_none()
         && weekly.is_none()
         && let Some(first) = matched_buckets.first()
@@ -413,7 +490,22 @@ fn pick_group_windows(
             five_hour = Some(fallback_val);
         }
     }
-    Some(GroupWindows { five_hour, weekly })
+    // When weekly quota is exhausted and the 5H bucket is marked disabled,
+    // clamp 5H to 0% so UI never shows a misleading 100% session bar.
+    if let (Some((h_rem, h_reset)), Some((w_rem, w_reset))) = (&mut five_hour, &weekly)
+        && five_hour_disabled
+        && *w_rem <= f32::EPSILON
+    {
+        *h_rem = 0.0;
+        if h_reset.is_none() {
+            *h_reset = w_reset.clone();
+        }
+    }
+    Some(GroupWindows {
+        five_hour,
+        weekly,
+        five_hour_disabled,
+    })
 }
 
 /// Splits per-model `resetTime` values from `fetchAvailableModels` into
@@ -447,7 +539,7 @@ fn model_reset_fallbacks(items: &[&ModelQuota], now_ms: i64) -> (Option<String>,
 }
 
 /// Resolves subscription tier and the three quota pools (`Gemini`,
-/// `Gemini Argon`, `Claude 5.5 / GPT`) from `fetchAvailableModels`,
+/// `Gemini Argon`, `Claude / GPT`) from `fetchAvailableModels`,
 /// `retrieveUserQuotaSummary`, and `loadCodeAssist`.
 pub fn build_account_quotas(
     models_body: &str,
@@ -582,9 +674,9 @@ pub(super) fn build_account_quotas_at(
         }
 
         let group_win = groups.and_then(|g| pick_group_windows(g, bucket, allow_ultra));
-        let (group_5h, group_weekly) = match group_win {
-            Some(w) => (w.five_hour, w.weekly),
-            None => (None, None),
+        let (group_5h, group_weekly, five_hour_disabled) = match group_win {
+            Some(w) => (w.five_hour, w.weekly, w.five_hour_disabled),
+            None => (None, None, false),
         };
         let has_real_groups = groups.is_some_and(|g| !g.is_empty());
 
@@ -662,14 +754,22 @@ pub(super) fn build_account_quotas_at(
             })
         } else if has_real_groups {
             match (group_5h, group_weekly) {
-                (Some((h_rem, h_reset)), w) => Some(ModelQuota {
-                    name: label.to_owned(),
-                    remaining: h_rem,
-                    reset: h_reset.or(fallback_5h_reset),
-                    weekly_remaining: w.as_ref().map(|(r, _)| *r),
-                    weekly_reset: w.and_then(|(_, rs)| rs.or(fallback_weekly_reset)),
-                    is_weekly_only: false,
-                }),
+                (Some((h_rem, h_reset)), w) => {
+                    let weekly_exhausted = w.as_ref().is_some_and(|(r, _)| *r <= f32::EPSILON);
+                    let resolved_5h_reset = if five_hour_disabled && weekly_exhausted {
+                        h_reset.or_else(|| w.as_ref().and_then(|(_, rs)| rs.clone()))
+                    } else {
+                        h_reset.or(fallback_5h_reset)
+                    };
+                    Some(ModelQuota {
+                        name: label.to_owned(),
+                        remaining: h_rem,
+                        reset: resolved_5h_reset,
+                        weekly_remaining: w.as_ref().map(|(r, _)| *r),
+                        weekly_reset: w.and_then(|(_, rs)| rs.or(fallback_weekly_reset)),
+                        is_weekly_only: false,
+                    })
+                }
                 (None, Some((w_rem, w_reset))) => {
                     let w_reset = w_reset.or(fallback_weekly_reset);
                     Some(ModelQuota {

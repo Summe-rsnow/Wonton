@@ -91,6 +91,7 @@ pub struct SummaryBucket {
     pub description: String,
     pub remaining_fraction: f32,
     pub reset_time: Option<String>,
+    pub disabled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]

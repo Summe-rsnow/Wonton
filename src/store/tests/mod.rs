@@ -82,7 +82,7 @@ fn reads_an_older_state_without_the_newer_fields_and_ignores_legacy_enterprise()
     assert!(saved.accounts[0].models.is_empty());
     let migrated = crate::google::summarize_quotas(&saved.accounts[1].models);
     assert_eq!(migrated.len(), 1);
-    assert_eq!(migrated[0].name, "Claude 5.5 / GPT");
+    assert_eq!(migrated[0].name, "Claude / GPT");
     assert_eq!(saved.proxy.host, "127.0.0.1");
     assert!(saved.proxy.enabled);
     assert_eq!(saved.launch_args, LaunchArgsConfig::default());

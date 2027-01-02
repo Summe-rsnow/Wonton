@@ -9,7 +9,7 @@ use nsh_core::prelude::*;
 use crate::format;
 use crate::google::ModelQuota;
 
-/// Renders one quota group (`Gemini`, `Gemini Argon`, `Claude … / GPT`) with
+/// Renders one quota group (`Gemini`, `Gemini Argon`, `Claude`, `Claude / GPT`) with
 /// its 5H and/or weekly window bars aligned on one compact row.
 pub(crate) fn quota_row(
     model: impl Fn() -> ModelQuota + Copy + 'static,
@@ -66,7 +66,11 @@ pub(crate) fn quota_row(
                         },
                         now_ms,
                     )
-                })),
+                }))
+                .child(when(
+                    move || !show_weekly(),
+                    || view().flex_1().min_w(px(0.0)),
+                )),
         )
 }
 

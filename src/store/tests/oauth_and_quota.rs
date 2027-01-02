@@ -32,7 +32,7 @@ fn merge_quota_models_preserves_unexpired_resets_and_drops_expired_on_refresh() 
             is_weekly_only: false,
         },
         ModelQuota {
-            name: "Claude 5.5 / GPT".to_owned(),
+            name: "Claude / GPT".to_owned(),
             remaining: 1.0,
             reset: None,
             weekly_remaining: Some(1.0),
@@ -49,7 +49,7 @@ fn merge_quota_models_preserves_unexpired_resets_and_drops_expired_on_refresh() 
         Some("2026-12-02T00:00:00Z")
     );
 
-    assert_eq!(merged[1].name, "Claude 5.5 / GPT");
+    assert_eq!(merged[1].name, "Claude / GPT");
     assert_eq!(merged[1].reset.as_deref(), Some("2026-11-25T13:00:00Z"));
     assert_eq!(
         merged[1].weekly_reset.as_deref(),
@@ -57,7 +57,7 @@ fn merge_quota_models_preserves_unexpired_resets_and_drops_expired_on_refresh() 
     );
 
     let fresh = vec![ModelQuota {
-        name: "Claude 5.5 / GPT".to_owned(),
+        name: "Claude / GPT".to_owned(),
         remaining: 0.80,
         reset: Some("2026-11-25T15:00:00Z".to_owned()),
         weekly_remaining: Some(0.90),
